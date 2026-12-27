@@ -17,7 +17,13 @@ This script installs the app's dependencies, builds the app, and creates a **Clu
    ```
 
 4. Open the project folder in File Explorer, right-click an empty area, and choose **Open in Terminal** (on Windows 10, hold **Shift** while right-clicking and choose the PowerShell option). Make sure the terminal is PowerShell and that it opened in the folder containing `package.json`.
-5. Copy the entire script below, paste it into PowerShell, and press **Enter**.
+5. Run the following command in PowerShell. It runs the entire setup script below as a single block and stops if a step fails:
+
+   ```powershell
+   $md = Get-Content -Raw -Encoding UTF8 .\powershell.md; $code = [regex]::Match($md, '(?s)```powershell\r?\n& \{(.*?)```').Groups[0].Value; Invoke-Expression ($code -replace '^```powershell\r?\n', '' -replace '```$', '')
+   ```
+
+   Alternatively, copy the entire script below, including the first `& {` line and the final `}` line, paste it into PowerShell, and press **Enter**.
 
 ## Script
 
@@ -59,6 +65,21 @@ This script installs the app's dependencies, builds the app, and creates a **Clu
     & npm.cmd install --include=dev
     if ($LASTEXITCODE -ne 0) {
         throw "Installing dependencies failed."
+    }
+
+    $electron = Join-Path $project "node_modules\electron\dist\electron.exe"
+    $electronPathFile = Join-Path $project "node_modules\electron\path.txt"
+    if (-not (Test-Path -LiteralPath $electron) -or
+        -not (Test-Path -LiteralPath $electronPathFile)) {
+        Write-Host "Downloading Electron..."
+        & node.exe (Join-Path $project "node_modules\electron\install.js")
+        if ($LASTEXITCODE -ne 0) {
+            throw "Downloading Electron failed."
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $electron)) {
+        throw "Electron was not found at $electron."
     }
 
     Write-Host "Building Clueeless..."
