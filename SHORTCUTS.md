@@ -4,22 +4,44 @@
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+Alt+C` | Toggle window visibility (show/hide) |
-| `Ctrl+Shift+P` | Cycle content protection level (off → basic → full) |
+| `Ctrl+Alt+C` | Toggle window visibility (desktop shortcut) |
+| `Ctrl+Shift+H` | Collapse to / expand from the small nub |
+| `Ctrl+Shift+P` | Toggle content protection |
+| `Ctrl+Shift+A` | Toggle auto-hide when a screen-share app is detected |
 | `Ctrl+Shift+T` | Toggle click-through mode (mouse passes through the window) |
+
+The expanded window is **resizable** — drag any edge. It remembers the size for
+the rest of the session.
 
 ## AI Interaction
 
 | Shortcut | Action |
 |----------|--------|
 | `Enter` | Send prompt |
-| `Ctrl+Shift+X` | Stop current AI request |
+| `Shift+Enter` | New line in the prompt |
+| `Ctrl+Shift+X` | Stop the current AI request |
+
+## Screen & Notes
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl+Shift+S` | Capture a screenshot and attach it to your next question |
+| `Ctrl+Shift+R` | Read the text on your screen (capture + transcribe) |
+| Screenshot button | Same as `Ctrl+Shift+S` |
+| Read screen button | Same as `Ctrl+Shift+R` |
+| Save button | Save the current answer as a note |
+| Notes button | View / copy / delete saved notes |
+
+Screenshot and Read screen need a **vision-capable model** (e.g. `openai/gpt-4o`,
+`anthropic/claude-3.5-sonnet`, a Gemini vision model). Saved notes live in a
+`notes.json` file in the app's per-user data folder.
 
 ## Conversation
 
 | Shortcut | Action |
 |----------|--------|
-| Clear button | Clear display and conversation history |
+| `Ctrl+Shift+L` | Clear conversation history |
+| Clear button | Clear the display and conversation history |
 
 ## System Tray
 
