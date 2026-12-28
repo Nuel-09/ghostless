@@ -182,6 +182,10 @@ const shareAppMatchers = [
   /screenflow/i,
 ];
 
+// SECURITY: only ever called with a fixed, constant command (tasklist / ps)
+// defined in this file — never with user input — so there is no command-
+// injection surface. Do not pass caller-supplied strings in here. windowsHide
+// stops a console window from flashing on Windows.
 const execAsync = (command: string) =>
   new Promise<string>((resolve) => {
     exec(command, { windowsHide: true }, (error, stdout) => {
@@ -904,14 +908,37 @@ ipcMain.handle(
 ipcMain.handle("read-screen-prompt", () => READ_SCREEN_PROMPT);
 
 // --- Notes store ------------------------------------------------------------
-ipcMain.handle("save-note", (_event, payload: NewNote) => ({
-  ok: true,
-  notes: saveNote(payload ?? {}),
-}));
+
+// Coerce an untrusted IPC payload into a NewNote, keeping ONLY string fields.
+// Anything that is not a string (null, number, object, undefined) becomes "".
+// We never hand an arbitrary or null value to storage.
+const coerceNewNote = (payload: unknown): NewNote => {
+  const obj =
+    typeof payload === "object" && payload !== null
+      ? (payload as Record<string, unknown>)
+      : {};
+  const str = (v: unknown): string => (typeof v === "string" ? v : "");
+  return {
+    prompt: str(obj.prompt),
+    answer: str(obj.answer),
+    provider: str(obj.provider) || undefined,
+    model: str(obj.model) || undefined,
+  };
+};
+
+// Save a note. Rejects an empty answer instead of storing a blank record.
+ipcMain.handle("save-note", (_event, payload: unknown) => {
+  const note = coerceNewNote(payload);
+  if (!note.answer || !note.answer.trim()) {
+    return { ok: false, error: "Nothing to save.", notes: loadNotes() };
+  }
+  return { ok: true, notes: saveNote(note) };
+});
 
 ipcMain.handle("list-notes", () => ({ ok: true, notes: loadNotes() }));
 
-ipcMain.handle("delete-note", (_event, id: string) => ({
+// Delete a note by id. A non-string id deletes nothing (safe no-op).
+ipcMain.handle("delete-note", (_event, id: unknown) => ({
   ok: true,
   notes: deleteNote(typeof id === "string" ? id : ""),
 }));
@@ -923,9 +950,15 @@ ipcMain.handle(
     prompt: string,
     imageDataUrl?: string,
   ): Promise<AskResult> => {
+  // Validate both inputs at the IPC boundary: a non-string prompt becomes "",
+  // and an image is accepted only if it is a reasonably sized image data URL.
+  // Nothing null/oversized/mistyped is ever forwarded to the AI provider.
+  const MAX_IMAGE_CHARS = 12_000_000; // ~9 MB of base64 — guards huge/garbage payloads
   const cleanedPrompt = typeof prompt === "string" ? prompt.trim() : "";
   const hasValidImage =
-    typeof imageDataUrl === "string" && imageDataUrl.startsWith("data:image/");
+    typeof imageDataUrl === "string" &&
+    imageDataUrl.startsWith("data:image/") &&
+    imageDataUrl.length <= MAX_IMAGE_CHARS;
   if (!cleanedPrompt && !hasValidImage) {
     return { ok: false, error: "Prompt is empty." };
   }

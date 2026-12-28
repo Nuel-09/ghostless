@@ -43,7 +43,7 @@ type NewNote = {
 };
 
 type CaptureResult = { ok: boolean; dataUrl?: string; error?: string };
-type NotesResult = { ok: boolean; notes: Note[] };
+type NotesResult = { ok: boolean; notes: Note[]; error?: string };
 
 type ProtectionSupport = "full" | "weak" | "none";
 
@@ -248,6 +248,7 @@ const showNotesView = () => {
 
 // --- Screenshot attachment --------------------------------------------------
 
+// Attach a screenshot: store it and show the preview strip.
 const setAttachment = (dataUrl: string) => {
   attachedImage = dataUrl;
   attachmentThumb.src = dataUrl;
@@ -255,6 +256,7 @@ const setAttachment = (dataUrl: string) => {
   screenshotBtn.dataset.active = "on";
 };
 
+// Drop any attached screenshot and hide the preview strip.
 const clearAttachment = () => {
   attachedImage = null;
   attachmentThumb.removeAttribute("src");
@@ -275,6 +277,7 @@ const captureOrError = async (): Promise<string | null> => {
 
 // --- Notes panel ------------------------------------------------------------
 
+// Format a note's timestamp for display; never throws on a bad value.
 const formatDate = (ms: number) => {
   try {
     return new Date(ms).toLocaleString();
@@ -520,14 +523,14 @@ copyBtn.addEventListener("click", async () => {
 // --- Save note ---
 saveBtn.addEventListener("click", async () => {
   if (!lastFullAnswer) return;
-  await window.clueless.saveNote({
+  const result = await window.clueless.saveNote({
     prompt: lastPrompt,
     answer: lastFullAnswer,
     provider: lastProvider,
     model: lastModel,
   });
   const original = saveBtn.textContent;
-  saveBtn.textContent = "Saved!";
+  saveBtn.textContent = result.ok ? "Saved!" : "Nothing to save";
   setTimeout(() => {
     saveBtn.textContent = original;
   }, 1500);

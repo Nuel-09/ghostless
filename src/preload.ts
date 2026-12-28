@@ -50,7 +50,7 @@ type NewNote = {
 };
 
 type CaptureResult = { ok: boolean; dataUrl?: string; error?: string };
-type NotesResult = { ok: boolean; notes: Note[] };
+type NotesResult = { ok: boolean; notes: Note[]; error?: string };
 
 const api = {
   // --- Protection & window controls ---
