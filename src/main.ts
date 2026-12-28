@@ -260,6 +260,23 @@ const detectProvider = (
   return "openai-compatible";
 };
 
+/**
+ * A sensible default model per provider, used only when CLUEELESS_AI_MODEL is
+ * not set — so a key alone is enough to start, without editing the codebase.
+ * The active model is always shown in the app header, and setting
+ * CLUEELESS_AI_MODEL overrides this.
+ */
+const defaultModelFor = (provider: AiProvider): string => {
+  switch (provider) {
+    case "anthropic":
+      return "claude-sonnet-5-6"; // current, vision-capable, cost-efficient
+    case "ollama":
+      return "llama3";
+    default:
+      return "openai/gpt-4o-mini"; // OpenRouter / OpenAI-compatible, vision-capable
+  }
+};
+
 const getAiConfig = (): AiConfig => {
   const apiKey = process.env.CLUEELESS_AI_API_KEY?.trim() || "";
   const provider = detectProvider(process.env.CLUEELESS_AI_PROVIDER, apiKey);
@@ -275,7 +292,8 @@ const getAiConfig = (): AiConfig => {
     }
   }
 
-  const model = process.env.CLUEELESS_AI_MODEL?.trim() || "";
+  const model =
+    process.env.CLUEELESS_AI_MODEL?.trim() || defaultModelFor(provider);
   const systemPrompt = process.env.CLUEELESS_AI_SYSTEM?.trim() || "";
   const timeoutMs = Number(process.env.CLUEELESS_AI_TIMEOUT_MS) || 30000;
 
@@ -830,6 +848,11 @@ ipcMain.handle("toggle-click-through", () => {
 });
 
 ipcMain.handle("get-status", () => getStatusPayload());
+
+// Quit the whole app (used by the ✕ close button in the UI).
+ipcMain.handle("quit-app", () => {
+  app.quit();
+});
 
 ipcMain.handle("get-ai-config", () => getAiConfigPayload());
 

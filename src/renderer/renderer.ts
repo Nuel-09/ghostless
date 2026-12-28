@@ -6,6 +6,7 @@ declare global {
       toggleAutoHide: () => Promise<StatusPayload>;
       toggleClickThrough: () => Promise<StatusPayload>;
       getStatus: () => Promise<StatusPayload>;
+      quitApp: () => Promise<void>;
       getAiConfig: () => Promise<AiConfigPayload>;
       ask: (prompt: string, imageDataUrl?: string) => Promise<AskResult>;
       stopRequest: () => Promise<{ ok: boolean; stopped: boolean }>;
@@ -94,6 +95,7 @@ const collapseLabel = document.getElementById("collapse-label");
 const supportDot = document.getElementById("support-dot");
 const nubDot = document.getElementById("nub-dot");
 const collapseBtn = document.getElementById("toggle-collapse");
+const closeBtn = document.getElementById("close-button");
 const nubExpand = document.getElementById("nub-expand");
 const promptInput = document.getElementById("prompt-input");
 const askBtn = document.getElementById("ask-button");
@@ -119,6 +121,7 @@ if (
   !(supportDot instanceof HTMLElement) ||
   !(nubDot instanceof HTMLElement) ||
   !(collapseBtn instanceof HTMLButtonElement) ||
+  !(closeBtn instanceof HTMLButtonElement) ||
   !(nubExpand instanceof HTMLButtonElement) ||
   !(promptInput instanceof HTMLTextAreaElement) ||
   !(askBtn instanceof HTMLButtonElement) ||
@@ -475,6 +478,11 @@ collapseBtn.addEventListener("click", async () => {
 nubExpand.addEventListener("click", async () => {
   const status = await window.clueless.toggleCollapse();
   setUi(status);
+});
+
+// ✕ close button — quits the whole app.
+closeBtn.addEventListener("click", async () => {
+  await window.clueless.quitApp();
 });
 
 askBtn.addEventListener("click", async () => {

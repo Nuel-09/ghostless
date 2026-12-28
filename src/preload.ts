@@ -64,6 +64,7 @@ const api = {
     ipcRenderer.invoke("toggle-click-through") as Promise<StatusPayload>,
   getStatus: () =>
     ipcRenderer.invoke("get-status") as Promise<StatusPayload>,
+  quitApp: () => ipcRenderer.invoke("quit-app") as Promise<void>,
 
   // --- AI ---
   getAiConfig: () =>
