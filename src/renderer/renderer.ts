@@ -314,12 +314,14 @@ const showNotesView = () => {
   document.body.dataset.view = "notes";
   notesBtn.dataset.active = "on";
   settingsBtn.dataset.active = "off";
+  updateAnswerNav();
 };
 
 const showSettingsView = () => {
   document.body.dataset.view = "settings";
   notesBtn.dataset.active = "off";
   settingsBtn.dataset.active = "on";
+  updateAnswerNav();
 };
 
 // --- Screenshot attachment --------------------------------------------------
