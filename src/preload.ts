@@ -50,7 +50,7 @@ type NewNote = {
 };
 
 type CaptureResult = { ok: boolean; dataUrl?: string; error?: string };
-type NotesResult = { ok: boolean; notes: Note[] };
+type NotesResult = { ok: boolean; notes: Note[]; error?: string };
 
 const api = {
   // --- Protection & window controls ---
@@ -64,6 +64,7 @@ const api = {
     ipcRenderer.invoke("toggle-click-through") as Promise<StatusPayload>,
   getStatus: () =>
     ipcRenderer.invoke("get-status") as Promise<StatusPayload>,
+  quitApp: () => ipcRenderer.invoke("quit-app") as Promise<void>,
 
   // --- AI ---
   getAiConfig: () =>

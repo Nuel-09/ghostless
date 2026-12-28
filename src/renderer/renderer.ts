@@ -6,6 +6,7 @@ declare global {
       toggleAutoHide: () => Promise<StatusPayload>;
       toggleClickThrough: () => Promise<StatusPayload>;
       getStatus: () => Promise<StatusPayload>;
+      quitApp: () => Promise<void>;
       getAiConfig: () => Promise<AiConfigPayload>;
       ask: (prompt: string, imageDataUrl?: string) => Promise<AskResult>;
       stopRequest: () => Promise<{ ok: boolean; stopped: boolean }>;
@@ -43,7 +44,7 @@ type NewNote = {
 };
 
 type CaptureResult = { ok: boolean; dataUrl?: string; error?: string };
-type NotesResult = { ok: boolean; notes: Note[] };
+type NotesResult = { ok: boolean; notes: Note[]; error?: string };
 
 type ProtectionSupport = "full" | "weak" | "none";
 
@@ -94,10 +95,12 @@ const collapseLabel = document.getElementById("collapse-label");
 const supportDot = document.getElementById("support-dot");
 const nubDot = document.getElementById("nub-dot");
 const collapseBtn = document.getElementById("toggle-collapse");
+const closeBtn = document.getElementById("close-button");
 const nubExpand = document.getElementById("nub-expand");
 const promptInput = document.getElementById("prompt-input");
 const askBtn = document.getElementById("ask-button");
 const stopBtn = document.getElementById("stop-button");
+const retryBtn = document.getElementById("retry-button");
 const clearBtn = document.getElementById("clear-button");
 const copyBtn = document.getElementById("copy-button");
 const saveBtn = document.getElementById("save-button");
@@ -118,10 +121,12 @@ if (
   !(supportDot instanceof HTMLElement) ||
   !(nubDot instanceof HTMLElement) ||
   !(collapseBtn instanceof HTMLButtonElement) ||
+  !(closeBtn instanceof HTMLButtonElement) ||
   !(nubExpand instanceof HTMLButtonElement) ||
   !(promptInput instanceof HTMLTextAreaElement) ||
   !(askBtn instanceof HTMLButtonElement) ||
   !(stopBtn instanceof HTMLButtonElement) ||
+  !(retryBtn instanceof HTMLButtonElement) ||
   !(clearBtn instanceof HTMLButtonElement) ||
   !(copyBtn instanceof HTMLButtonElement) ||
   !(saveBtn instanceof HTMLButtonElement) ||
@@ -151,6 +156,7 @@ let lastPrompt = ""; // for save-note
 let lastProvider = "";
 let lastModel = "";
 let attachedImage: string | null = null; // screenshot data URL, if attached
+let lastAttempt: { prompt: string; image?: string } | null = null; // for Retry
 
 // ---------------------------------------------------------------------------
 // UI helpers
@@ -245,6 +251,7 @@ const showNotesView = () => {
 
 // --- Screenshot attachment --------------------------------------------------
 
+// Attach a screenshot: store it and show the preview strip.
 const setAttachment = (dataUrl: string) => {
   attachedImage = dataUrl;
   attachmentThumb.src = dataUrl;
@@ -252,6 +259,7 @@ const setAttachment = (dataUrl: string) => {
   screenshotBtn.dataset.active = "on";
 };
 
+// Drop any attached screenshot and hide the preview strip.
 const clearAttachment = () => {
   attachedImage = null;
   attachmentThumb.removeAttribute("src");
@@ -272,6 +280,7 @@ const captureOrError = async (): Promise<string | null> => {
 
 // --- Notes panel ------------------------------------------------------------
 
+// Format a note's timestamp for display; never throws on a bad value.
 const formatDate = (ms: number) => {
   try {
     return new Date(ms).toLocaleString();
@@ -369,6 +378,8 @@ const copyText = async (text: string) => {
 
 // Shared ask path used by the Ask button and by "Read screen".
 const runAsk = async (prompt: string, imageDataUrl?: string) => {
+  // Remember this attempt so a failed request can be retried without retyping.
+  lastAttempt = { prompt, image: imageDataUrl };
   showAnswerView();
   setBusy(true);
   aiStatusEl.textContent = "Thinking...";
@@ -376,6 +387,7 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
   setAnswer("", "idle");
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
+  retryBtn.style.display = "none";
 
   const result: AskResult = await window.clueless.ask(prompt, imageDataUrl);
 
@@ -408,6 +420,8 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
       "error",
     );
     aiStatusEl.textContent = "Error";
+    // Offer a one-click retry of the same prompt (+ image).
+    retryBtn.style.display = "";
   }
 
   setBusy(false);
@@ -449,6 +463,7 @@ window.clueless.onHistoryCleared(() => {
   lastFullAnswer = "";
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
+  retryBtn.style.display = "none";
 });
 
 // ---------------------------------------------------------------------------
@@ -465,6 +480,11 @@ nubExpand.addEventListener("click", async () => {
   setUi(status);
 });
 
+// ✕ close button — quits the whole app.
+closeBtn.addEventListener("click", async () => {
+  await window.clueless.quitApp();
+});
+
 askBtn.addEventListener("click", async () => {
   await handleAsk();
 });
@@ -472,6 +492,11 @@ askBtn.addEventListener("click", async () => {
 stopBtn.addEventListener("click", async () => {
   await window.clueless.stopRequest();
   aiStatusEl.textContent = "Stopped";
+});
+
+retryBtn.addEventListener("click", async () => {
+  if (!lastAttempt) return;
+  await runAsk(lastAttempt.prompt, lastAttempt.image);
 });
 
 promptInput.addEventListener("keydown", async (event) => {
@@ -490,6 +515,7 @@ clearBtn.addEventListener("click", async () => {
   lastFullAnswer = "";
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
+  retryBtn.style.display = "none";
 });
 
 copyBtn.addEventListener("click", async () => {
@@ -505,14 +531,14 @@ copyBtn.addEventListener("click", async () => {
 // --- Save note ---
 saveBtn.addEventListener("click", async () => {
   if (!lastFullAnswer) return;
-  await window.clueless.saveNote({
+  const result = await window.clueless.saveNote({
     prompt: lastPrompt,
     answer: lastFullAnswer,
     provider: lastProvider,
     model: lastModel,
   });
   const original = saveBtn.textContent;
-  saveBtn.textContent = "Saved!";
+  saveBtn.textContent = result.ok ? "Saved!" : "Nothing to save";
   setTimeout(() => {
     saveBtn.textContent = original;
   }, 1500);
@@ -589,6 +615,7 @@ const init = async () => {
 
   // Initial button/view state
   stopBtn.style.display = "none";
+  retryBtn.style.display = "none";
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
   spinnerEl.style.display = "none";

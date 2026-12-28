@@ -30,11 +30,16 @@ don't have to run your own AI server. Just set two env vars:
 
 Required:
 
-- `CLUEELESS_AI_API_KEY` - your OpenRouter API key (`sk-or-...`).
-- `CLUEELESS_AI_MODEL` - any OpenRouter model id, e.g. `openai/gpt-4o-mini`,
-  `anthropic/claude-3.5-sonnet`, `google/gemini-flash-1.5`, `meta-llama/llama-3.1-70b-instruct`.
+- `CLUEELESS_AI_API_KEY` - your API key. An `sk-ant-...` key talks to Claude
+  directly; anything else (e.g. `sk-or-...`) uses OpenRouter. The provider is
+  auto-detected from the prefix.
 
 Optional:
+
+- `CLUEELESS_AI_MODEL` - the model id. If omitted, a sensible default is used for
+  the detected provider (Claude → `claude-sonnet-5-6`, OpenRouter → `openai/gpt-4o-mini`,
+  Ollama → `llama3`). Override with any id, e.g. `claude-sonnet-5-6`,
+  `anthropic/claude-3.5-sonnet`, `openai/gpt-4o-mini`. The active model is shown in the app header.
 
 - `CLUEELESS_AI_ENDPOINT` - override the endpoint (defaults to OpenRouter; point it
   at any OpenAI-compatible `/v1/chat/completions` URL — OpenAI, Groq, Together, etc.).
