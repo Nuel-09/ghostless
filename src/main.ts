@@ -1,4 +1,12 @@
-import { app, BrowserWindow, globalShortcut, ipcMain } from "electron";
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  Tray,
+  Menu,
+  nativeImage,
+} from "electron";
 import { exec } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -14,6 +22,11 @@ if (fs.existsSync(envPath)) {
     console.error(`[clueeless] Could not load .env: ${message}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
 type ProtectionSupport = "full" | "weak" | "none";
 
 type StatusPayload = {
@@ -23,12 +36,13 @@ type StatusPayload = {
   shareGuardActive: boolean;
   isHidden: boolean;
   collapsed: boolean;
+  clickThrough: boolean;
   protectionSupport: ProtectionSupport;
   protectionDetail: string;
   protectionError: string | null;
 };
 
-type AiProvider = "ollama" | "openai-compatible";
+type AiProvider = "ollama" | "openai-compatible" | "anthropic";
 
 type AiConfig = {
   provider: AiProvider;
@@ -55,31 +69,45 @@ type AskResult = {
   model?: string;
 };
 
-// Capture-stealth is the whole point of the app, so it stays ON by default.
-// "Hide" no longer means a vanishing window (you could never click it back) —
-// it collapses the panel to a small nub that is always visible and clickable.
+type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string;
+};
+
+// ---------------------------------------------------------------------------
+// Window sizes
+// ---------------------------------------------------------------------------
+
 const EXPANDED_SIZE = { width: 460, height: 520 };
 const COLLAPSED_SIZE = { width: 184, height: 60 };
 
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
 let manualProtectionEnabled = true;
 let collapsed = false;
 let autoHideEnabled = false;
 let shareGuardActive = false;
 let userHidden = false;
+let clickThrough = false;
 let shareGuardTimer: NodeJS.Timeout | null = null;
 let shareGuardChecking = false;
 let lastProtectionError: string | null = null;
 let warnedNoSupport = false;
 
-// What the OS can actually deliver for setContentProtection. There is no API to
-// read the flag back after it is set, so we report the platform's real ceiling
-// rather than pretend we verified pixel-level invisibility.
-//
-// - 'full' : window is excluded from the captured frame
-//            (Windows 10 build 19041+ via WDA_EXCLUDEFROMCAPTURE; macOS via NSWindowSharingNone)
-// - 'weak' : older Windows only blanks the window during capture (WDA_MONITOR)
-// - 'none' : platform has no support; the overlay WILL appear in captures
+// Conversation history — persists across asks within a session
+let conversationHistory: ChatMessage[] = [];
+
+// Active request abort controller — lets the renderer cancel a slow response
+let activeAbort: AbortController | null = null;
+
+// ---------------------------------------------------------------------------
+// Protection support detection
+// ---------------------------------------------------------------------------
+
 const getProtectionSupport = (): {
   level: ProtectionSupport;
   detail: string;
@@ -112,6 +140,10 @@ const getProtectionSupport = (): {
   };
 };
 
+// ---------------------------------------------------------------------------
+// Share Guard — detects screen-sharing / recording apps
+// ---------------------------------------------------------------------------
+
 const shareAppMatchers = [
   /obs/i,
   /streamlabs/i,
@@ -128,193 +160,6 @@ const shareAppMatchers = [
   /loom/i,
   /screenflow/i,
 ];
-
-const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
-
-// Default to OpenRouter: one API key works with any model (OpenAI, Anthropic,
-// Google, Llama, Mistral, ...) over a single OpenAI-compatible endpoint, so the
-// user never has to run their own AI server. Only `ollama` opts out to a local
-// server; everything else is treated as OpenAI-compatible.
-const normalizeProvider = (value?: string): AiProvider => {
-  const normalized = (value ?? "").trim().toLowerCase();
-  if (normalized === "ollama") {
-    return "ollama";
-  }
-  return "openai-compatible";
-};
-
-const getAiConfig = (): AiConfig => {
-  const provider = normalizeProvider(process.env.CLUEELESS_AI_PROVIDER);
-  const endpoint =
-    process.env.CLUEELESS_AI_ENDPOINT?.trim() ||
-    (provider === "ollama"
-      ? "http://localhost:11434/api/generate"
-      : OPENROUTER_ENDPOINT);
-  const model = process.env.CLUEELESS_AI_MODEL?.trim() || "";
-  const apiKey = process.env.CLUEELESS_AI_API_KEY?.trim() || "";
-  const systemPrompt = process.env.CLUEELESS_AI_SYSTEM?.trim() || "";
-  const timeoutMs = Number(process.env.CLUEELESS_AI_TIMEOUT_MS) || 30000;
-
-  return {
-    provider,
-    endpoint,
-    model,
-    apiKey,
-    systemPrompt,
-    timeoutMs,
-  };
-};
-
-const getAiConfigPayload = (): AiConfigPayload => {
-  const { provider, model, endpoint, apiKey, systemPrompt } = getAiConfig();
-  return {
-    provider,
-    model,
-    endpointConfigured: Boolean(endpoint),
-    apiKeyConfigured: Boolean(apiKey),
-    systemPromptConfigured: Boolean(systemPrompt),
-  };
-};
-
-const fetchWithTimeout = async (
-  url: string,
-  options: RequestInit,
-  timeoutMs: number,
-) => {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
-};
-
-const parseErrorMessage = async (response: Response) => {
-  try {
-    const data = await response.json();
-    if (data?.error?.message) {
-      return String(data.error.message);
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    const text = await response.text();
-    if (text) {
-      return text.slice(0, 400);
-    }
-  } catch {
-    // ignore
-  }
-
-  return `Request failed with status ${response.status}.`;
-};
-
-const requestOllama = async (config: AiConfig, prompt: string) => {
-  const response = await fetchWithTimeout(
-    config.endpoint,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: config.model,
-        prompt,
-        stream: false,
-        ...(config.systemPrompt ? { system: config.systemPrompt } : {}),
-      }),
-    },
-    config.timeoutMs,
-  );
-
-  if (!response.ok) {
-    const message = await parseErrorMessage(response);
-    throw new Error(message);
-  }
-
-  const data = (await response.json()) as {
-    response?: string;
-    message?: { content?: string };
-    text?: string;
-    output_text?: string;
-  };
-
-  const answer =
-    data.response ??
-    data.message?.content ??
-    data.output_text ??
-    data.text ??
-    "";
-
-  if (!answer) {
-    throw new Error("No answer returned from the AI provider.");
-  }
-
-  return answer;
-};
-
-const requestOpenAiCompatible = async (config: AiConfig, prompt: string) => {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (config.apiKey) {
-    headers.Authorization = `Bearer ${config.apiKey}`;
-  }
-  // OpenRouter recommends these for attribution; harmless for other providers.
-  if (config.endpoint.includes("openrouter.ai")) {
-    headers["HTTP-Referer"] =
-      "https://github.com/oduwoleeyinojuoluwa44/Clueless-";
-    headers["X-Title"] = "Clueeless";
-  }
-
-  const messages: Array<{ role: "system" | "user"; content: string }> = [];
-  if (config.systemPrompt) {
-    messages.push({ role: "system", content: config.systemPrompt });
-  }
-  messages.push({ role: "user", content: prompt });
-
-  const response = await fetchWithTimeout(
-    config.endpoint,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: config.model,
-        messages,
-        temperature: 0.2,
-        stream: false,
-      }),
-    },
-    config.timeoutMs,
-  );
-
-  if (!response.ok) {
-    const message = await parseErrorMessage(response);
-    throw new Error(message);
-  }
-
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string }; text?: string }>;
-    output_text?: string;
-    text?: string;
-  };
-
-  const answer =
-    data.choices?.[0]?.message?.content ??
-    data.choices?.[0]?.text ??
-    data.output_text ??
-    data.text ??
-    "";
-
-  if (!answer) {
-    throw new Error("No answer returned from the AI provider.");
-  }
-
-  return answer;
-};
 
 const execAsync = (command: string) =>
   new Promise<string>((resolve) => {
@@ -359,6 +204,288 @@ const detectShareApps = async () => {
   );
 };
 
+// ---------------------------------------------------------------------------
+// AI configuration — auto-detects provider from API key
+// ---------------------------------------------------------------------------
+
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+const ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages";
+
+/**
+ * Detect provider from key format:
+ *   sk-ant-*  → anthropic (Claude direct)
+ *   sk-or-*   → openai-compatible (OpenRouter)
+ *   ollama    → ollama (explicit opt-in only)
+ *   anything else → openai-compatible (OpenRouter default)
+ */
+const detectProvider = (
+  explicitProvider?: string,
+  apiKey?: string,
+): AiProvider => {
+  const normalized = (explicitProvider ?? "").trim().toLowerCase();
+  if (normalized === "ollama") return "ollama";
+  if (normalized === "anthropic") return "anthropic";
+
+  // Auto-detect from key prefix when provider isn't explicitly set
+  if (!normalized || normalized === "openai-compatible") {
+    const key = (apiKey ?? "").trim();
+    if (key.startsWith("sk-ant-")) return "anthropic";
+  }
+
+  return "openai-compatible";
+};
+
+const getAiConfig = (): AiConfig => {
+  const apiKey = process.env.CLUEELESS_AI_API_KEY?.trim() || "";
+  const provider = detectProvider(process.env.CLUEELESS_AI_PROVIDER, apiKey);
+
+  let endpoint = process.env.CLUEELESS_AI_ENDPOINT?.trim() || "";
+  if (!endpoint) {
+    if (provider === "ollama") {
+      endpoint = "http://localhost:11434/api/generate";
+    } else if (provider === "anthropic") {
+      endpoint = ANTHROPIC_ENDPOINT;
+    } else {
+      endpoint = OPENROUTER_ENDPOINT;
+    }
+  }
+
+  const model = process.env.CLUEELESS_AI_MODEL?.trim() || "";
+  const systemPrompt = process.env.CLUEELESS_AI_SYSTEM?.trim() || "";
+  const timeoutMs = Number(process.env.CLUEELESS_AI_TIMEOUT_MS) || 30000;
+
+  return { provider, endpoint, model, apiKey, systemPrompt, timeoutMs };
+};
+
+const getAiConfigPayload = (): AiConfigPayload => {
+  const { provider, model, endpoint, apiKey, systemPrompt } = getAiConfig();
+  return {
+    provider,
+    model,
+    endpointConfigured: Boolean(endpoint),
+    apiKeyConfigured: Boolean(apiKey),
+    systemPromptConfigured: Boolean(systemPrompt),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// AI request functions — now with streaming
+// ---------------------------------------------------------------------------
+
+const parseErrorMessage = async (response: Response) => {
+  try {
+    const data = await response.json();
+    if (data?.error?.message) return String(data.error.message);
+  } catch {
+    // ignore
+  }
+  try {
+    const text = await response.text();
+    if (text) return text.slice(0, 400);
+  } catch {
+    // ignore
+  }
+  return `Request failed with status ${response.status}.`;
+};
+
+/**
+ * Stream an OpenAI-compatible response (OpenRouter, etc.).
+ * Sends `ask-chunk` IPC events to the renderer for each token.
+ */
+const streamOpenAiCompatible = async (
+  config: AiConfig,
+  messages: ChatMessage[],
+  signal: AbortSignal,
+): Promise<string> => {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+  if (config.endpoint.includes("openrouter.ai")) {
+    headers["HTTP-Referer"] =
+      "https://github.com/oduwoleeyinojuoluwa44/Clueless-";
+    headers["X-Title"] = "Clueeless";
+  }
+
+  const response = await fetch(config.endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: config.model,
+      messages,
+      temperature: 0.2,
+      stream: true,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const message = await parseErrorMessage(response);
+    throw new Error(message);
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("No response body for streaming.");
+
+  const decoder = new TextDecoder();
+  let fullAnswer = "";
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("data: ")) continue;
+      const data = trimmed.slice(6);
+      if (data === "[DONE]") continue;
+
+      try {
+        const parsed = JSON.parse(data);
+        const delta = parsed.choices?.[0]?.delta?.content ?? "";
+        if (delta) {
+          fullAnswer += delta;
+          mainWindow?.webContents.send("ask-chunk", delta);
+        }
+      } catch {
+        // skip malformed SSE line
+      }
+    }
+  }
+
+  if (!fullAnswer) throw new Error("No answer returned from the AI provider.");
+  return fullAnswer;
+};
+
+/**
+ * Stream an Anthropic Claude response.
+ * Uses Anthropic's native streaming SSE format.
+ */
+const streamAnthropic = async (
+  config: AiConfig,
+  messages: ChatMessage[],
+  signal: AbortSignal,
+): Promise<string> => {
+  // Anthropic API separates system from messages
+  const systemMsg = messages.find((m) => m.role === "system");
+  const chatMessages = messages
+    .filter((m) => m.role !== "system")
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const body: Record<string, unknown> = {
+    model: config.model,
+    messages: chatMessages,
+    max_tokens: 4096,
+    stream: true,
+  };
+  if (systemMsg) {
+    body.system = systemMsg.content;
+  }
+
+  const response = await fetch(config.endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": config.apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!response.ok) {
+    const message = await parseErrorMessage(response);
+    throw new Error(message);
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("No response body for streaming.");
+
+  const decoder = new TextDecoder();
+  let fullAnswer = "";
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("data: ")) continue;
+      const data = trimmed.slice(6);
+
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed.type === "content_block_delta") {
+          const delta = parsed.delta?.text ?? "";
+          if (delta) {
+            fullAnswer += delta;
+            mainWindow?.webContents.send("ask-chunk", delta);
+          }
+        }
+      } catch {
+        // skip malformed SSE line
+      }
+    }
+  }
+
+  if (!fullAnswer) throw new Error("No answer returned from the AI provider.");
+  return fullAnswer;
+};
+
+/**
+ * Non-streaming Ollama request (Ollama uses a different format).
+ */
+const requestOllama = async (
+  config: AiConfig,
+  messages: ChatMessage[],
+  signal: AbortSignal,
+): Promise<string> => {
+  // Ollama chat API
+  const response = await fetch(
+    config.endpoint.replace("/api/generate", "/api/chat"),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        stream: false,
+      }),
+      signal,
+    },
+  );
+
+  if (!response.ok) {
+    const message = await parseErrorMessage(response);
+    throw new Error(message);
+  }
+
+  const data = (await response.json()) as {
+    message?: { content?: string };
+    response?: string;
+  };
+
+  const answer = data.message?.content ?? data.response ?? "";
+  if (!answer) throw new Error("No answer returned from the AI provider.");
+  return answer;
+};
+
+// ---------------------------------------------------------------------------
+// Status helpers
+// ---------------------------------------------------------------------------
+
 const getStatusPayload = (): StatusPayload => {
   const effectiveProtection = manualProtectionEnabled || shareGuardActive;
   const isHidden = userHidden || (autoHideEnabled && shareGuardActive);
@@ -370,6 +497,7 @@ const getStatusPayload = (): StatusPayload => {
     shareGuardActive,
     isHidden,
     collapsed,
+    clickThrough,
     protectionSupport: support.level,
     protectionDetail: support.detail,
     protectionError: lastProtectionError,
@@ -377,18 +505,18 @@ const getStatusPayload = (): StatusPayload => {
 };
 
 const emitStatus = () => {
-  if (!mainWindow) {
-    return;
-  }
+  if (!mainWindow) return;
   mainWindow.webContents.send("status", getStatusPayload());
 };
 
-const applyWindowState = () => {
-  if (!mainWindow) {
-    return;
-  }
+// ---------------------------------------------------------------------------
+// Window state management
+// ---------------------------------------------------------------------------
 
-  const { effectiveProtection, isHidden } = getStatusPayload();
+const applyWindowState = () => {
+  if (!mainWindow) return;
+
+  const { effectiveProtection } = getStatusPayload();
 
   try {
     mainWindow.setContentProtection(effectiveProtection);
@@ -401,8 +529,6 @@ const applyWindowState = () => {
     );
   }
 
-  // Fail loudly when protection is requested but the platform can't deliver it,
-  // instead of silently leaving the user thinking they're hidden.
   if (effectiveProtection) {
     const support = getProtectionSupport();
     if (support.level === "none") {
@@ -417,39 +543,32 @@ const applyWindowState = () => {
     }
   }
 
-  // Collapse to a small nub instead of hiding the window outright, so it's
-  // always on screen and one click away from coming back. The window must
-  // physically shrink — otherwise the old full-size (transparent) window keeps
-  // swallowing clicks meant for whatever is behind it.
   const size = collapsed ? COLLAPSED_SIZE : EXPANDED_SIZE;
   const [currentWidth, currentHeight] = mainWindow.getSize();
   if (currentWidth !== size.width || currentHeight !== size.height) {
-    // setSize is ignored on Windows while resizable is false, so flip it
-    // around the resize and put it back.
     const wasResizable = mainWindow.isResizable();
-    if (!wasResizable) {
-      mainWindow.setResizable(true);
-    }
+    if (!wasResizable) mainWindow.setResizable(true);
     mainWindow.setSize(size.width, size.height);
-    if (!wasResizable) {
-      mainWindow.setResizable(false);
-    }
+    if (!wasResizable) mainWindow.setResizable(false);
   }
+
+  // Click-through: mouse passes through the window to whatever is behind it
+  mainWindow.setIgnoreMouseEvents(clickThrough, { forward: true });
 
   if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
 };
 
+// ---------------------------------------------------------------------------
+// Share Guard polling
+// ---------------------------------------------------------------------------
+
 const startShareGuard = () => {
-  if (shareGuardTimer) {
-    return;
-  }
+  if (shareGuardTimer) return;
 
   shareGuardTimer = setInterval(async () => {
-    if (shareGuardChecking) {
-      return;
-    }
+    if (shareGuardChecking) return;
     shareGuardChecking = true;
     try {
       const active = await detectShareApps();
@@ -464,6 +583,37 @@ const startShareGuard = () => {
   }, 2000);
 };
 
+// ---------------------------------------------------------------------------
+// Tray icon — tiny 16×16 programmatic icon (no external file needed)
+// ---------------------------------------------------------------------------
+
+const createTrayIcon = (): Electron.NativeImage => {
+  // 16x16 RGBA buffer — a simple filled circle with accent color
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = 7.5,
+    cy = 7.5,
+    r = 6;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
+      const idx = (y * size + x) * 4;
+      if (dist <= r) {
+        // accent gold: #FFB84A
+        buf[idx] = 0xff; // R
+        buf[idx + 1] = 0xb8; // G
+        buf[idx + 2] = 0x4a; // B
+        buf[idx + 3] = dist <= r - 1 ? 0xff : Math.round(0xff * (r - dist)); // A
+      }
+    }
+  }
+  return nativeImage.createFromBuffer(buf, { width: size, height: size });
+};
+
+// ---------------------------------------------------------------------------
+// Window creation
+// ---------------------------------------------------------------------------
+
 const createWindow = () => {
   mainWindow = new BrowserWindow({
     width: 460,
@@ -473,6 +623,7 @@ const createWindow = () => {
     frame: false,
     resizable: false,
     hasShadow: false,
+    skipTaskbar: true, // hide from taskbar — use tray instead
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -491,6 +642,61 @@ const createWindow = () => {
 
   emitStatus();
 };
+
+// ---------------------------------------------------------------------------
+// Tray creation
+// ---------------------------------------------------------------------------
+
+const createTray = () => {
+  const icon = createTrayIcon();
+  tray = new Tray(icon);
+  tray.setToolTip("Clueeless");
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: "Show / Hide",
+      click: () => {
+        collapsed = !collapsed;
+        applyWindowState();
+        emitStatus();
+      },
+    },
+    {
+      label: "Toggle Protection",
+      click: () => {
+        manualProtectionEnabled = !manualProtectionEnabled;
+        applyWindowState();
+        emitStatus();
+      },
+    },
+    {
+      label: "Toggle Click-Through",
+      click: () => {
+        clickThrough = !clickThrough;
+        applyWindowState();
+        emitStatus();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Quit",
+      click: () => app.quit(),
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+
+  tray.on("click", () => {
+    if (collapsed) {
+      collapsed = false;
+      applyWindowState();
+      emitStatus();
+    }
+  });
+};
+
+// ---------------------------------------------------------------------------
+// IPC handlers
+// ---------------------------------------------------------------------------
 
 ipcMain.handle("toggle-collapse", () => {
   collapsed = !collapsed;
@@ -513,9 +719,30 @@ ipcMain.handle("toggle-auto-hide", () => {
   return getStatusPayload();
 });
 
+ipcMain.handle("toggle-click-through", () => {
+  clickThrough = !clickThrough;
+  applyWindowState();
+  emitStatus();
+  return getStatusPayload();
+});
+
 ipcMain.handle("get-status", () => getStatusPayload());
 
 ipcMain.handle("get-ai-config", () => getAiConfigPayload());
+
+ipcMain.handle("clear-history", () => {
+  conversationHistory = [];
+  return { ok: true };
+});
+
+ipcMain.handle("stop-request", () => {
+  if (activeAbort) {
+    activeAbort.abort();
+    activeAbort = null;
+    return { ok: true, stopped: true };
+  }
+  return { ok: true, stopped: false };
+});
 
 ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
   const cleanedPrompt = typeof prompt === "string" ? prompt.trim() : "";
@@ -531,8 +758,6 @@ ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
         "Set CLUEELESS_AI_MODEL (e.g. openai/gpt-4o-mini or anthropic/claude-3.5-sonnet).",
     };
   }
-  // OpenRouter (and other hosted endpoints) need an API key; only a local
-  // Ollama server can run without one.
   if (config.provider !== "ollama" && !config.apiKey) {
     return {
       ok: false,
@@ -540,11 +765,45 @@ ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
     };
   }
 
+  // Build messages array with conversation history
+  const messages: ChatMessage[] = [];
+  if (config.systemPrompt) {
+    messages.push({ role: "system", content: config.systemPrompt });
+  }
+  messages.push(...conversationHistory);
+  messages.push({ role: "user", content: cleanedPrompt });
+
+  // Create abort controller for this request
+  const abort = new AbortController();
+  activeAbort = abort;
+
   try {
-    const answer =
-      config.provider === "openai-compatible"
-        ? await requestOpenAiCompatible(config, cleanedPrompt)
-        : await requestOllama(config, cleanedPrompt);
+    // Signal to renderer that streaming is starting
+    mainWindow?.webContents.send("ask-stream-start");
+
+    let answer: string;
+
+    if (config.provider === "anthropic") {
+      answer = await streamAnthropic(config, messages, abort.signal);
+    } else if (config.provider === "ollama") {
+      answer = await requestOllama(config, messages, abort.signal);
+      // Ollama isn't streaming, so send the full answer as one chunk
+      mainWindow?.webContents.send("ask-chunk", answer);
+    } else {
+      answer = await streamOpenAiCompatible(config, messages, abort.signal);
+    }
+
+    // Signal streaming is done
+    mainWindow?.webContents.send("ask-stream-end");
+
+    // Add to conversation history
+    conversationHistory.push({ role: "user", content: cleanedPrompt });
+    conversationHistory.push({ role: "assistant", content: answer.trim() });
+
+    // Keep history manageable — last 20 exchanges (40 messages)
+    if (conversationHistory.length > 40) {
+      conversationHistory = conversationHistory.slice(-40);
+    }
 
     return {
       ok: true,
@@ -553,14 +812,23 @@ ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
       model: config.model,
     };
   } catch (error) {
+    mainWindow?.webContents.send("ask-stream-end");
+
+    if (error instanceof Error && error.name === "AbortError") {
+      return { ok: false, error: "Request cancelled." };
+    }
+
     const message =
       error instanceof Error ? error.message : "Failed to fetch AI response.";
-    return {
-      ok: false,
-      error: message,
-    };
+    return { ok: false, error: message };
+  } finally {
+    activeAbort = null;
   }
 });
+
+// ---------------------------------------------------------------------------
+// Single instance lock
+// ---------------------------------------------------------------------------
 
 const hasSingleInstancelock = app.requestSingleInstanceLock();
 if (!hasSingleInstancelock) {
@@ -571,35 +839,66 @@ if (!hasSingleInstancelock) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// App lifecycle
+// ---------------------------------------------------------------------------
+
 app.whenReady().then(() => {
   const support = getProtectionSupport();
   console.log(
     `[clueeless] Capture protection support: ${support.level.toUpperCase()} — ${support.detail}`,
   );
 
-  if (!hasSingleInstancelock) {
-    return;
-  }
+  if (!hasSingleInstancelock) return;
 
   createWindow();
+  createTray();
   startShareGuard();
 
+  // --- Global shortcuts ---
+
+  // Ctrl+Shift+H — toggle collapse (hide/show panel)
   globalShortcut.register("CommandOrControl+Shift+H", () => {
     collapsed = !collapsed;
     applyWindowState();
     emitStatus();
   });
 
+  // Ctrl+Shift+P — toggle content protection
   globalShortcut.register("CommandOrControl+Shift+P", () => {
     manualProtectionEnabled = !manualProtectionEnabled;
     applyWindowState();
     emitStatus();
   });
 
+  // Ctrl+Shift+A — toggle auto-hide on share apps
   globalShortcut.register("CommandOrControl+Shift+A", () => {
     autoHideEnabled = !autoHideEnabled;
     applyWindowState();
     emitStatus();
+  });
+
+  // Ctrl+Shift+T — toggle click-through mode
+  globalShortcut.register("CommandOrControl+Shift+T", () => {
+    clickThrough = !clickThrough;
+    applyWindowState();
+    emitStatus();
+  });
+
+  // Ctrl+Shift+X — stop active AI request
+  globalShortcut.register("CommandOrControl+Shift+X", () => {
+    if (activeAbort) {
+      activeAbort.abort();
+      activeAbort = null;
+      mainWindow?.webContents.send("ask-stream-end");
+      emitStatus();
+    }
+  });
+
+  // Ctrl+Shift+L — clear conversation history
+  globalShortcut.register("CommandOrControl+Shift+L", () => {
+    conversationHistory = [];
+    mainWindow?.webContents.send("history-cleared");
   });
 });
 
@@ -621,13 +920,8 @@ app.on("will-quit", () => {
     clearInterval(shareGuardTimer);
     shareGuardTimer = null;
   }
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
 });
-
-
-
-
-
-
-
-
-
