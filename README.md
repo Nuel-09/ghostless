@@ -48,6 +48,26 @@ Notes:
   `choices[0].message.content` — so any OpenAI-compatible provider works, not just OpenRouter.
 - `ollama` uses the `/api/generate` endpoint and expects a JSON response with `response`.
 
+## Assistant features
+
+- **Streaming answers** rendered as Markdown, with a bigger, scrollable answer area.
+- **Conversation memory** within a session (cleared with the Clear button or `Ctrl+Shift+L`).
+- **Stop button** / `Ctrl+Shift+X` to cancel a slow response.
+- **Copy** the answer, or **Save** it as a note. Saved notes live in a `notes.json`
+  file in the app's per-user data folder (`app.getPath("userData")`). Open the
+  **Notes** panel to copy or delete them.
+- **Screenshot** (`Ctrl+Shift+S`) captures your primary screen and attaches it to
+  your next question. **Read screen** (`Ctrl+Shift+R`) captures the screen and asks
+  the model to transcribe the text (a lightweight OCR, no extra engine bundled).
+  Both need a **vision-capable model** (e.g. `openai/gpt-4o`,
+  `anthropic/claude-3.5-sonnet`, `google/gemini-flash-1.5`). The overlay hides
+  itself during capture so it never appears in the shot.
+- **Resizable** expanded window — drag any edge; the size is remembered for the session.
+- **Claude direct**: if `CLUEELESS_AI_API_KEY` is an `sk-ant-...` key, the app talks
+  to the Anthropic API directly. Otherwise OpenRouter stays the default.
+
+See [SHORTCUTS.md](SHORTCUTS.md) for the full keyboard reference.
+
 ## Screen-capture protection
 
 `setContentProtection` is **best-effort and OS-dependent — it is not guaranteed invisibility.**

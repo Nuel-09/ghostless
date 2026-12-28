@@ -33,6 +33,25 @@ type AskResult = {
   model?: string;
 };
 
+type Note = {
+  id: string;
+  createdAt: number;
+  prompt: string;
+  answer: string;
+  provider?: string;
+  model?: string;
+};
+
+type NewNote = {
+  prompt?: string;
+  answer?: string;
+  provider?: string;
+  model?: string;
+};
+
+type CaptureResult = { ok: boolean; dataUrl?: string; error?: string };
+type NotesResult = { ok: boolean; notes: Note[] };
+
 const api = {
   // --- Protection & window controls ---
   toggleProtection: () =>
@@ -49,12 +68,25 @@ const api = {
   // --- AI ---
   getAiConfig: () =>
     ipcRenderer.invoke("get-ai-config") as Promise<AiConfigPayload>,
-  ask: (prompt: string) =>
-    ipcRenderer.invoke("ask", prompt) as Promise<AskResult>,
+  ask: (prompt: string, imageDataUrl?: string) =>
+    ipcRenderer.invoke("ask", prompt, imageDataUrl) as Promise<AskResult>,
   stopRequest: () =>
     ipcRenderer.invoke("stop-request") as Promise<{ ok: boolean; stopped: boolean }>,
   clearHistory: () =>
     ipcRenderer.invoke("clear-history") as Promise<{ ok: boolean }>,
+
+  // --- Screenshot / screen reading ---
+  captureScreen: () =>
+    ipcRenderer.invoke("capture-screen") as Promise<CaptureResult>,
+  getReadScreenPrompt: () =>
+    ipcRenderer.invoke("read-screen-prompt") as Promise<string>,
+
+  // --- Notes store ---
+  saveNote: (note: NewNote) =>
+    ipcRenderer.invoke("save-note", note) as Promise<NotesResult>,
+  listNotes: () => ipcRenderer.invoke("list-notes") as Promise<NotesResult>,
+  deleteNote: (id: string) =>
+    ipcRenderer.invoke("delete-note", id) as Promise<NotesResult>,
 
   // --- Events from main process ---
   onStatus: (listener: (status: StatusPayload) => void) => {
@@ -92,6 +124,18 @@ const api = {
     const wrapped = () => listener();
     ipcRenderer.on("history-cleared", wrapped);
     return () => ipcRenderer.removeListener("history-cleared", wrapped);
+  },
+
+  onTriggerScreenshot: (listener: () => void) => {
+    const wrapped = () => listener();
+    ipcRenderer.on("trigger-screenshot", wrapped);
+    return () => ipcRenderer.removeListener("trigger-screenshot", wrapped);
+  },
+
+  onTriggerReadScreen: (listener: () => void) => {
+    const wrapped = () => listener();
+    ipcRenderer.on("trigger-read-screen", wrapped);
+    return () => ipcRenderer.removeListener("trigger-read-screen", wrapped);
   },
 };
 

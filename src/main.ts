@@ -6,11 +6,14 @@ import {
   Tray,
   Menu,
   nativeImage,
+  desktopCapturer,
+  screen,
 } from "electron";
 import { exec } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { loadNotes, saveNote, deleteNote, type NewNote } from "./notes";
 
 const envPath = path.join(__dirname, "..", ".env"); // path to the .env file
 
@@ -69,17 +72,35 @@ type AskResult = {
   model?: string;
 };
 
+// A message's content is either plain text, or a list of parts so a single
+// user turn can mix text with an attached screenshot (for vision models).
+type TextPart = { type: "text"; text: string };
+type ImagePart = { type: "image"; dataUrl: string };
+type MessageContent = string | Array<TextPart | ImagePart>;
+
 type ChatMessage = {
   role: "system" | "user" | "assistant";
-  content: string;
+  content: MessageContent;
 };
+
+// Fixed instruction used by the "Read screen" (OCR-style) feature: we capture
+// the screen and ask the vision model to transcribe the text it can see.
+const READ_SCREEN_PROMPT =
+  "Transcribe all readable text in this screenshot exactly as it appears, " +
+  "preserving line breaks and order. Output only the transcribed text, with " +
+  "no commentary. If there is no readable text, reply exactly: (no text found).";
 
 // ---------------------------------------------------------------------------
 // Window sizes
 // ---------------------------------------------------------------------------
 
-const EXPANDED_SIZE = { width: 460, height: 520 };
+const EXPANDED_SIZE = { width: 460, height: 560 };
 const COLLAPSED_SIZE = { width: 184, height: 60 };
+const MIN_EXPANDED = { width: 360, height: 420 };
+
+// The user can drag-resize the expanded window; we remember their chosen size
+// for the rest of the session and restore it whenever we expand again.
+let expandedSize = { ...EXPANDED_SIZE };
 
 // ---------------------------------------------------------------------------
 // State
@@ -288,6 +309,54 @@ const parseErrorMessage = async (response: Response) => {
   return `Request failed with status ${response.status}.`;
 };
 
+// --- Multimodal helpers -----------------------------------------------------
+
+/** Split a data URL ("data:image/png;base64,AAAA") into media type + payload. */
+const parseDataUrl = (
+  dataUrl: string,
+): { mediaType: string; data: string } => {
+  const match = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
+  if (!match) return { mediaType: "image/png", data: "" };
+  return { mediaType: match[1], data: match[2] };
+};
+
+/** Convert our messages into the OpenAI-compatible (OpenRouter) shape. */
+const toOpenAiMessages = (messages: ChatMessage[]) =>
+  messages.map((m) => {
+    if (typeof m.content === "string") {
+      return { role: m.role, content: m.content };
+    }
+    return {
+      role: m.role,
+      content: m.content.map((part) =>
+        part.type === "text"
+          ? { type: "text", text: part.text }
+          : { type: "image_url", image_url: { url: part.dataUrl } },
+      ),
+    };
+  });
+
+/** Convert one message's content into Anthropic's content shape. */
+const toAnthropicContent = (content: MessageContent) => {
+  if (typeof content === "string") return content;
+  return content.map((part) => {
+    if (part.type === "text") return { type: "text", text: part.text };
+    const { mediaType, data } = parseDataUrl(part.dataUrl);
+    return {
+      type: "image",
+      source: { type: "base64", media_type: mediaType, data },
+    };
+  });
+};
+
+/** Does any message carry an image part? (affects Ollama handling). */
+const hasImage = (messages: ChatMessage[]): boolean =>
+  messages.some(
+    (m) =>
+      Array.isArray(m.content) &&
+      m.content.some((part) => part.type === "image"),
+  );
+
 /**
  * Stream an OpenAI-compatible response (OpenRouter, etc.).
  * Sends `ask-chunk` IPC events to the renderer for each token.
@@ -314,7 +383,7 @@ const streamOpenAiCompatible = async (
     headers,
     body: JSON.stringify({
       model: config.model,
-      messages,
+      messages: toOpenAiMessages(messages),
       temperature: 0.2,
       stream: true,
     }),
@@ -377,7 +446,7 @@ const streamAnthropic = async (
   const systemMsg = messages.find((m) => m.role === "system");
   const chatMessages = messages
     .filter((m) => m.role !== "system")
-    .map((m) => ({ role: m.role, content: m.content }));
+    .map((m) => ({ role: m.role, content: toAnthropicContent(m.content) }));
 
   const body: Record<string, unknown> = {
     model: config.model,
@@ -385,7 +454,7 @@ const streamAnthropic = async (
     max_tokens: 4096,
     stream: true,
   };
-  if (systemMsg) {
+  if (systemMsg && typeof systemMsg.content === "string") {
     body.system = systemMsg.content;
   }
 
@@ -452,7 +521,24 @@ const requestOllama = async (
   messages: ChatMessage[],
   signal: AbortSignal,
 ): Promise<string> => {
-  // Ollama chat API
+  // Ollama chat API. Ollama takes images as a separate base64 array on the
+  // message (no data-URL prefix), so flatten any image parts into that shape.
+  const ollamaMessages = messages.map((m) => {
+    if (typeof m.content === "string") {
+      return { role: m.role, content: m.content };
+    }
+    const text = m.content
+      .filter((p): p is TextPart => p.type === "text")
+      .map((p) => p.text)
+      .join("\n");
+    const images = m.content
+      .filter((p): p is ImagePart => p.type === "image")
+      .map((p) => parseDataUrl(p.dataUrl).data);
+    return images.length > 0
+      ? { role: m.role, content: text, images }
+      : { role: m.role, content: text };
+  });
+
   const response = await fetch(
     config.endpoint.replace("/api/generate", "/api/chat"),
     {
@@ -460,7 +546,7 @@ const requestOllama = async (
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: config.model,
-        messages,
+        messages: ollamaMessages,
         stream: false,
       }),
       signal,
@@ -543,13 +629,16 @@ const applyWindowState = () => {
     }
   }
 
-  const size = collapsed ? COLLAPSED_SIZE : EXPANDED_SIZE;
+  // Collapsed = fixed small nub (not resizable). Expanded = user-resizable,
+  // restored to whatever size they last dragged it to this session.
+  const size = collapsed ? COLLAPSED_SIZE : expandedSize;
+  mainWindow.setResizable(!collapsed);
+  if (!collapsed) {
+    mainWindow.setMinimumSize(MIN_EXPANDED.width, MIN_EXPANDED.height);
+  }
   const [currentWidth, currentHeight] = mainWindow.getSize();
   if (currentWidth !== size.width || currentHeight !== size.height) {
-    const wasResizable = mainWindow.isResizable();
-    if (!wasResizable) mainWindow.setResizable(true);
     mainWindow.setSize(size.width, size.height);
-    if (!wasResizable) mainWindow.setResizable(false);
   }
 
   // Click-through: mouse passes through the window to whatever is behind it
@@ -621,7 +710,9 @@ const createWindow = () => {
     transparent: true,
     alwaysOnTop: true,
     frame: false,
-    resizable: false,
+    resizable: true, // drag edges to resize when expanded
+    minWidth: MIN_EXPANDED.width,
+    minHeight: MIN_EXPANDED.height,
     hasShadow: false,
     skipTaskbar: true, // hide from taskbar — use tray instead
     backgroundColor: "#00000000",
@@ -638,6 +729,14 @@ const createWindow = () => {
 
   mainWindow.on("closed", () => {
     mainWindow = null;
+  });
+
+  // Remember the size the user drags the expanded window to (ignore the
+  // programmatic collapse/expand resizes).
+  mainWindow.on("resize", () => {
+    if (!mainWindow || collapsed) return;
+    const [w, h] = mainWindow.getSize();
+    expandedSize = { width: w, height: h };
   });
 
   emitStatus();
@@ -744,9 +843,90 @@ ipcMain.handle("stop-request", () => {
   return { ok: true, stopped: false };
 });
 
-ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
+// --- Screenshot capture -----------------------------------------------------
+// Capture the primary display and return it as a PNG data URL. We briefly hide
+// our own window first so the overlay never appears in the shot, then restore
+// whatever window state it was in.
+ipcMain.handle(
+  "capture-screen",
+  async (): Promise<{ ok: boolean; dataUrl?: string; error?: string }> => {
+    try {
+      const primary = screen.getPrimaryDisplay();
+      const { width, height } = primary.workAreaSize;
+
+      // Cap the long edge so the payload stays reasonable while text stays
+      // legible for the vision model.
+      const maxEdge = 1920;
+      const ratio = Math.min(1, maxEdge / Math.max(width, height));
+      const thumbnailSize = {
+        width: Math.max(1, Math.round(width * ratio)),
+        height: Math.max(1, Math.round(height * ratio)),
+      };
+
+      const wasVisible = Boolean(mainWindow?.isVisible());
+      if (mainWindow && wasVisible) {
+        mainWindow.hide();
+        // Give the compositor a beat to actually remove the window.
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+
+      let dataUrl = "";
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ["screen"],
+          thumbnailSize,
+        });
+        const match =
+          sources.find((s) => s.display_id === String(primary.id)) ??
+          sources[0];
+        if (match && !match.thumbnail.isEmpty()) {
+          dataUrl = match.thumbnail.toDataURL();
+        }
+      } finally {
+        if (mainWindow && wasVisible) {
+          mainWindow.show();
+          applyWindowState();
+        }
+      }
+
+      if (!dataUrl) {
+        return { ok: false, error: "Could not capture the screen." };
+      }
+      return { ok: true, dataUrl };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Screen capture failed.";
+      return { ok: false, error: message };
+    }
+  },
+);
+
+ipcMain.handle("read-screen-prompt", () => READ_SCREEN_PROMPT);
+
+// --- Notes store ------------------------------------------------------------
+ipcMain.handle("save-note", (_event, payload: NewNote) => ({
+  ok: true,
+  notes: saveNote(payload ?? {}),
+}));
+
+ipcMain.handle("list-notes", () => ({ ok: true, notes: loadNotes() }));
+
+ipcMain.handle("delete-note", (_event, id: string) => ({
+  ok: true,
+  notes: deleteNote(typeof id === "string" ? id : ""),
+}));
+
+ipcMain.handle(
+  "ask",
+  async (
+    _event,
+    prompt: string,
+    imageDataUrl?: string,
+  ): Promise<AskResult> => {
   const cleanedPrompt = typeof prompt === "string" ? prompt.trim() : "";
-  if (!cleanedPrompt) {
+  const hasValidImage =
+    typeof imageDataUrl === "string" && imageDataUrl.startsWith("data:image/");
+  if (!cleanedPrompt && !hasValidImage) {
     return { ok: false, error: "Prompt is empty." };
   }
 
@@ -771,7 +951,16 @@ ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
     messages.push({ role: "system", content: config.systemPrompt });
   }
   messages.push(...conversationHistory);
-  messages.push({ role: "user", content: cleanedPrompt });
+
+  // The current turn: text only, or text + attached screenshot for vision.
+  const promptText = cleanedPrompt || "What is in this screenshot?";
+  const userContent: MessageContent = hasValidImage
+    ? [
+        { type: "text", text: promptText },
+        { type: "image", dataUrl: imageDataUrl as string },
+      ]
+    : promptText;
+  messages.push({ role: "user", content: userContent });
 
   // Create abort controller for this request
   const abort = new AbortController();
@@ -796,8 +985,12 @@ ipcMain.handle("ask", async (_event, prompt: string): Promise<AskResult> => {
     // Signal streaming is done
     mainWindow?.webContents.send("ask-stream-end");
 
-    // Add to conversation history
-    conversationHistory.push({ role: "user", content: cleanedPrompt });
+    // Add to conversation history. We store a text-only record of the user
+    // turn (never the image bytes) so history stays small and cheap to resend.
+    const historyUserText = hasValidImage
+      ? `${promptText} [screenshot attached]`
+      : promptText;
+    conversationHistory.push({ role: "user", content: historyUserText });
     conversationHistory.push({ role: "assistant", content: answer.trim() });
 
     // Keep history manageable — last 20 exchanges (40 messages)
@@ -899,6 +1092,26 @@ app.whenReady().then(() => {
   globalShortcut.register("CommandOrControl+Shift+L", () => {
     conversationHistory = [];
     mainWindow?.webContents.send("history-cleared");
+  });
+
+  // Ctrl+Shift+S — capture a screenshot and attach it to the next question
+  globalShortcut.register("CommandOrControl+Shift+S", () => {
+    if (collapsed) {
+      collapsed = false;
+      applyWindowState();
+      emitStatus();
+    }
+    mainWindow?.webContents.send("trigger-screenshot");
+  });
+
+  // Ctrl+Shift+R — capture the screen and read its text (OCR-style)
+  globalShortcut.register("CommandOrControl+Shift+R", () => {
+    if (collapsed) {
+      collapsed = false;
+      applyWindowState();
+      emitStatus();
+    }
+    mainWindow?.webContents.send("trigger-read-screen");
   });
 });
 
