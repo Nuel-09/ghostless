@@ -9,6 +9,7 @@
 | `Ctrl+Shift+P` | Toggle content protection |
 | `Ctrl+Shift+A` | Toggle auto-hide when a screen-share app is detected |
 | `Ctrl+Shift+T` | Toggle click-through mode (mouse passes through the window) |
+| `Ctrl+Shift+Q` | Quit the entire app instantly (from anywhere) |
 
 The expanded window is **resizable** — drag any edge. It remembers the size for
 the rest of the session.
@@ -20,6 +21,7 @@ the rest of the session.
 | `Enter` | Send prompt |
 | `Shift+Enter` | New line in the prompt |
 | `Ctrl+Shift+X` | Stop the current AI request |
+| Retry button | Re-run the last request after an error (no retyping) |
 
 ## Screen & Notes
 

@@ -1113,6 +1113,12 @@ app.whenReady().then(() => {
     }
     mainWindow?.webContents.send("trigger-read-screen");
   });
+
+  // Ctrl+Shift+Q — instantly quit the whole app from anywhere (no need to find
+  // it in the tray or taskbar). will-quit cleans up shortcuts and the tray.
+  globalShortcut.register("CommandOrControl+Shift+Q", () => {
+    app.quit();
+  });
 });
 
 app.on("activate", () => {

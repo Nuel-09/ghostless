@@ -98,6 +98,7 @@ const nubExpand = document.getElementById("nub-expand");
 const promptInput = document.getElementById("prompt-input");
 const askBtn = document.getElementById("ask-button");
 const stopBtn = document.getElementById("stop-button");
+const retryBtn = document.getElementById("retry-button");
 const clearBtn = document.getElementById("clear-button");
 const copyBtn = document.getElementById("copy-button");
 const saveBtn = document.getElementById("save-button");
@@ -122,6 +123,7 @@ if (
   !(promptInput instanceof HTMLTextAreaElement) ||
   !(askBtn instanceof HTMLButtonElement) ||
   !(stopBtn instanceof HTMLButtonElement) ||
+  !(retryBtn instanceof HTMLButtonElement) ||
   !(clearBtn instanceof HTMLButtonElement) ||
   !(copyBtn instanceof HTMLButtonElement) ||
   !(saveBtn instanceof HTMLButtonElement) ||
@@ -151,6 +153,7 @@ let lastPrompt = ""; // for save-note
 let lastProvider = "";
 let lastModel = "";
 let attachedImage: string | null = null; // screenshot data URL, if attached
+let lastAttempt: { prompt: string; image?: string } | null = null; // for Retry
 
 // ---------------------------------------------------------------------------
 // UI helpers
@@ -369,6 +372,8 @@ const copyText = async (text: string) => {
 
 // Shared ask path used by the Ask button and by "Read screen".
 const runAsk = async (prompt: string, imageDataUrl?: string) => {
+  // Remember this attempt so a failed request can be retried without retyping.
+  lastAttempt = { prompt, image: imageDataUrl };
   showAnswerView();
   setBusy(true);
   aiStatusEl.textContent = "Thinking...";
@@ -376,6 +381,7 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
   setAnswer("", "idle");
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
+  retryBtn.style.display = "none";
 
   const result: AskResult = await window.clueless.ask(prompt, imageDataUrl);
 
@@ -408,6 +414,8 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
       "error",
     );
     aiStatusEl.textContent = "Error";
+    // Offer a one-click retry of the same prompt (+ image).
+    retryBtn.style.display = "";
   }
 
   setBusy(false);
@@ -449,6 +457,7 @@ window.clueless.onHistoryCleared(() => {
   lastFullAnswer = "";
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
+  retryBtn.style.display = "none";
 });
 
 // ---------------------------------------------------------------------------
@@ -474,6 +483,11 @@ stopBtn.addEventListener("click", async () => {
   aiStatusEl.textContent = "Stopped";
 });
 
+retryBtn.addEventListener("click", async () => {
+  if (!lastAttempt) return;
+  await runAsk(lastAttempt.prompt, lastAttempt.image);
+});
+
 promptInput.addEventListener("keydown", async (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -490,6 +504,7 @@ clearBtn.addEventListener("click", async () => {
   lastFullAnswer = "";
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
+  retryBtn.style.display = "none";
 });
 
 copyBtn.addEventListener("click", async () => {
@@ -589,6 +604,7 @@ const init = async () => {
 
   // Initial button/view state
   stopBtn.style.display = "none";
+  retryBtn.style.display = "none";
   copyBtn.style.display = "none";
   saveBtn.style.display = "none";
   spinnerEl.style.display = "none";
