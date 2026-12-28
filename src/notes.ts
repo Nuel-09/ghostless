@@ -65,7 +65,7 @@ export const loadNotes = (): Note[] => {
     return parsed.filter(isNote);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[clueeless] Could not read notes: ${message}`);
+    console.error(`[ghostless] Could not read notes: ${message}`);
     return [];
   }
 };

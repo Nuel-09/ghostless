@@ -1,4 +1,4 @@
-# clueeless
+# ghostless
 
 Minimal Electron overlay that stays always on top, includes Share Guard
 and content protection toggles, and now adds a prompt-based AI assistant
@@ -15,37 +15,46 @@ npm start
 
 ## Desktop shortcut (Windows)
 
-You can create a **Clueeless** desktop icon by running the [PowerShell setup script](powershell.md) once from the project folder. The script installs the dependencies, builds the app, and creates the shortcut, so you can launch the app without opening a terminal.
+You can create a **Ghostless** desktop icon by running the [PowerShell setup script](powershell.md) once from the project folder. The script installs the dependencies, builds the app, and creates the shortcut, so you can launch the app without opening a terminal.
 
-- **Desktop icon:** double-click **Clueeless** to open the app, and double-click it again to close it.
+- **Desktop icon:** double-click **Ghostless** to open the app, and double-click it again to close it.
 - **Keyboard shortcut:** press **Ctrl+Alt+C** to open the app, even when the project isn't open. Press **Ctrl+Alt+C** again to close it.
 
 Rerun the setup script after updating the app or moving the project folder.
 
 ## AI config
 
-By default the assistant talks to [OpenRouter](https://openrouter.ai) — **one API
+The easiest way to configure the assistant is the in-app **Settings** panel
+(⚙ in the tool row): pick a provider, paste your API key, choose a model, add
+your own prompt instructions, and set the window opacity — all saved locally, no
+file editing. The panel also lists every keyboard shortcut.
+
+Everything can also be set with environment variables (handy for a `.env`). By
+default the assistant talks to [OpenRouter](https://openrouter.ai) — **one API
 key works with any model** (OpenAI, Anthropic, Google, Llama, Mistral, ...), so you
-don't have to run your own AI server. Just set two env vars:
+don't have to run your own AI server.
 
-Required:
+Required (if not set in Settings):
 
-- `CLUEELESS_AI_API_KEY` - your API key. An `sk-ant-...` key talks to Claude
+- `GHOSTLESS_AI_API_KEY` - your API key. An `sk-ant-...` key talks to Claude
   directly; anything else (e.g. `sk-or-...`) uses OpenRouter. The provider is
   auto-detected from the prefix.
 
 Optional:
 
-- `CLUEELESS_AI_MODEL` - the model id. If omitted, a sensible default is used for
+- `GHOSTLESS_AI_MODEL` - the model id. If omitted, a sensible default is used for
   the detected provider (Claude → `claude-sonnet-5-6`, OpenRouter → `openai/gpt-4o-mini`,
   Ollama → `llama3`). Override with any id, e.g. `claude-sonnet-5-6`,
   `anthropic/claude-3.5-sonnet`, `openai/gpt-4o-mini`. The active model is shown in the app header.
 
-- `CLUEELESS_AI_ENDPOINT` - override the endpoint (defaults to OpenRouter; point it
+- `GHOSTLESS_AI_ENDPOINT` - override the endpoint (defaults to OpenRouter; point it
   at any OpenAI-compatible `/v1/chat/completions` URL — OpenAI, Groq, Together, etc.).
-- `CLUEELESS_AI_PROVIDER` - `openai-compatible` (default) or `ollama` for a local server.
-- `CLUEELESS_AI_SYSTEM` - system prompt.
-- `CLUEELESS_AI_TIMEOUT_MS` - request timeout in ms (default 30000).
+- `GHOSTLESS_AI_PROVIDER` - `openai-compatible` (default), `anthropic`, or `ollama` for a local server.
+- `GHOSTLESS_AI_SYSTEM` - extra prompt instructions, added on top of the built-in concise default.
+- `GHOSTLESS_AI_TIMEOUT_MS` - request timeout in ms (default 30000).
+
+Settings set in the panel take precedence over the env vars. The legacy
+`CLUEELESS_AI_*` variable names still work as a fallback.
 
 Notes:
 
@@ -67,8 +76,11 @@ Notes:
   Both need a **vision-capable model** (e.g. `openai/gpt-4o`,
   `anthropic/claude-3.5-sonnet`, `google/gemini-flash-1.5`). The overlay hides
   itself during capture so it never appears in the shot.
-- **Resizable** expanded window — drag any edge; the size is remembered for the session.
-- **Claude direct**: if `CLUEELESS_AI_API_KEY` is an `sk-ant-...` key, the app talks
+- **Resizable** expanded window — drag any edge; the size and position are remembered
+  between launches.
+- **Settings panel** (⚙) — set provider, API key, model, prompt and opacity from the
+  UI, with the full shortcut list, instead of editing `.env`.
+- **Claude direct**: if the API key is an `sk-ant-...` key, the app talks
   to the Anthropic API directly. Otherwise OpenRouter stays the default.
 
 See [SHORTCUTS.md](SHORTCUTS.md) for the full keyboard reference.

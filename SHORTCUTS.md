@@ -68,7 +68,12 @@ Set these in a `.env` file in the project root:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `CLUEELESS_AI_API_KEY` | API key for OpenRouter (`sk-or-...`) or Claude (`sk-ant-...`) — provider is auto-detected from the key prefix | — |
-| `CLUEELESS_AI_MODEL` | Model identifier (e.g. `openrouter/free`, `claude-sonnet-4-20250514`) | `openrouter/free` |
-| `CLUEELESS_AI_BASE_URL` | Custom OpenRouter-compatible endpoint | `https://openrouter.ai/api/v1/chat/completions` |
-| `CLUELESS_OLLAMA_MODEL` | Local Ollama model name | `llama3` |
+| `GHOSTLESS_AI_API_KEY` | API key for OpenRouter (`sk-or-...`) or Claude (`sk-ant-...`) — provider is auto-detected from the key prefix | — |
+| `GHOSTLESS_AI_MODEL` | Model identifier (e.g. `openai/gpt-4o-mini`, `claude-sonnet-5-6`) | per-provider default |
+| `GHOSTLESS_AI_PROVIDER` | `openai-compatible` (default), `anthropic`, or `ollama` | auto-detect |
+| `GHOSTLESS_AI_ENDPOINT` | Custom OpenAI-compatible endpoint | OpenRouter `/chat/completions` |
+| `GHOSTLESS_AI_SYSTEM` | Extra prompt instructions (added to the concise default) | — |
+| `GHOSTLESS_AI_TIMEOUT_MS` | Request timeout in ms | `30000` |
+
+Everything above can also be set from the in-app **Settings** panel (⚙), which
+takes precedence. The legacy `CLUEELESS_AI_*` names still work as a fallback.
