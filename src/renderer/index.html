@@ -491,26 +491,56 @@
         color: var(--muted);
       }
 
-      /* Up/down nav arrows for scrolling a long answer */
+      /* Floating nav cluster pinned to the answer's top-right: scroll up,
+         drag-to-move handle, scroll down — like Ghost Coder's. */
+      .answer-wrap {
+        position: relative;
+      }
+
       .answer-nav {
-        display: none;
-        justify-content: flex-end;
-        gap: 6px;
-        margin-bottom: -4px;
+        position: absolute;
+        top: 8px;
+        right: 10px;
+        z-index: 3;
+        display: none; /* shown by JS only when the answer overflows */
+        align-items: center;
+        gap: 2px;
+        padding: 3px 4px;
+        border-radius: 999px;
+        border: 1px solid var(--panel-border);
+        background: rgba(18, 19, 26, 0.74);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
       }
 
-      body[data-view="notes"] .answer-nav,
-      body[data-view="settings"] .answer-nav {
-        display: none !important;
-      }
-
-      button.nav-arrow {
-        padding: 2px 10px;
+      button.nav-arrow,
+      .nav-move {
+        padding: 3px 8px;
         font-size: 11px;
-        line-height: 1.2;
+        line-height: 1.1;
+        border-radius: 999px;
+        border: 1px solid transparent;
         background: transparent;
-        border-color: rgba(255, 255, 255, 0.14);
         box-shadow: none;
+        color: var(--text);
+      }
+
+      button.nav-arrow:hover {
+        background: rgba(255, 255, 255, 0.12);
+        transform: none;
+      }
+
+      /* The move handle drags the whole window (frameless drag region). */
+      .nav-move {
+        -webkit-app-region: drag;
+        cursor: move;
+        color: var(--accent-strong);
+        font-size: 12px;
+      }
+
+      .nav-move:hover {
+        background: rgba(255, 184, 74, 0.18);
       }
 
       /* Scrollbar styling */
@@ -1051,12 +1081,15 @@
         <div id="clickthrough-hint" style="display: none; font-size: 11px; color: var(--accent-strong)">
           Click-through is ON — the mouse passes through. Press Ctrl+Shift+T to turn it off.
         </div>
-        <div class="answer-nav" id="answer-nav">
-          <button id="answer-up" class="nav-arrow" title="Scroll answer up">&#9650;</button>
-          <button id="answer-down" class="nav-arrow" title="Scroll answer down">&#9660;</button>
-        </div>
-        <div class="answer" id="answer" data-state="idle">
-          Waiting for a prompt.
+        <div class="answer-wrap">
+          <div class="answer-nav" id="answer-nav">
+            <button id="answer-up" class="nav-arrow" title="Scroll answer up">&#9650;</button>
+            <span class="nav-move" title="Drag to move the window">&#10011;</span>
+            <button id="answer-down" class="nav-arrow" title="Scroll answer down">&#9660;</button>
+          </div>
+          <div class="answer" id="answer" data-state="idle">
+            Waiting for a prompt.
+          </div>
         </div>
         <div class="notes-panel" id="notes-panel">
           <div class="notes-header">
