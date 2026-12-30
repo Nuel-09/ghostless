@@ -7,6 +7,7 @@ declare global {
       toggleClickThrough: () => Promise<StatusPayload>;
       getStatus: () => Promise<StatusPayload>;
       quitApp: () => Promise<void>;
+      returnFocus: () => Promise<{ ok: boolean }>;
       getAiConfig: () => Promise<AiConfigPayload>;
       getSettings: () => Promise<AppSettingsPayload>;
       saveSettings: (
@@ -89,6 +90,7 @@ type AppSettingsPayload = {
   model: string;
   systemPrompt: string;
   opacity: number;
+  theme: string;
 };
 
 type SaveSettingsResult = {
@@ -137,6 +139,8 @@ const settingsModel = document.getElementById("settings-model");
 const settingsPrompt = document.getElementById("settings-prompt");
 const settingsOpacity = document.getElementById("settings-opacity");
 const settingsOpacityValue = document.getElementById("settings-opacity-value");
+const settingsColor = document.getElementById("settings-color");
+const settingsSwatches = document.getElementById("settings-swatches");
 const settingsStatus = document.getElementById("settings-status");
 const notesCloseBtn = document.getElementById("notes-close");
 const removeAttachmentBtn = document.getElementById("remove-attachment");
@@ -179,6 +183,8 @@ if (
   !(settingsPrompt instanceof HTMLTextAreaElement) ||
   !(settingsOpacity instanceof HTMLInputElement) ||
   !(settingsOpacityValue instanceof HTMLElement) ||
+  !(settingsColor instanceof HTMLInputElement) ||
+  !(settingsSwatches instanceof HTMLElement) ||
   !(settingsStatus instanceof HTMLElement) ||
   !(notesCloseBtn instanceof HTMLButtonElement) ||
   !(removeAttachmentBtn instanceof HTMLButtonElement) ||
@@ -234,6 +240,38 @@ const setUi = (status: StatusPayload) => {
   // Reflect click-through (mouse pass-through) state in the toggle + hint.
   clickBtn.dataset.active = status.clickThrough ? "on" : "off";
   clickHint.style.display = status.clickThrough ? "block" : "none";
+};
+
+// --- Appearance: background colour + opacity ------------------------------
+
+const DEFAULT_THEME = "#282a36";
+const rootStyle = document.documentElement.style;
+
+const hexToRgb = (hex: string): { r: number; g: number; b: number } => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return { r: 40, g: 42, b: 54 }; // default charcoal
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+};
+
+// Paint the panel/nub background in the chosen colour at an opacity-scaled
+// alpha, and flip the text colour to whatever stays readable on it. Done in
+// CSS because Electron's setOpacity is a no-op on transparent windows.
+const applyAppearance = (bgHex: string, opacity: number) => {
+  const { r, g, b } = hexToRgb(bgHex || DEFAULT_THEME);
+  const o = Math.min(1, Math.max(0.3, Number.isFinite(opacity) ? opacity : 1));
+  const top = (0.9 * o).toFixed(3);
+  const bottom = Math.max(0, 0.9 * o - 0.18).toFixed(3);
+  rootStyle.setProperty(
+    "--panel-bg",
+    `linear-gradient(150deg, rgba(${r}, ${g}, ${b}, ${top}), rgba(${r}, ${g}, ${b}, ${bottom}))`,
+  );
+
+  // Relative luminance → choose dark text on light backgrounds, light on dark.
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const dark = lum < 0.55;
+  rootStyle.setProperty("--text", dark ? "rgba(255,255,255,0.94)" : "rgba(12,14,20,0.96)");
+  rootStyle.setProperty("--muted", dark ? "rgba(255,255,255,0.62)" : "rgba(12,14,20,0.6)");
 };
 
 const updateAiMeta = (config: AiConfigPayload) => {
@@ -464,6 +502,7 @@ const openSettings = async () => {
   const opacity = typeof s.opacity === "number" ? s.opacity : 1;
   settingsOpacity.value = String(opacity);
   settingsOpacityValue.textContent = formatOpacity(opacity);
+  settingsColor.value = s.theme || DEFAULT_THEME;
   settingsStatus.textContent = "";
 };
 
@@ -476,10 +515,12 @@ const saveSettings = async () => {
     model: settingsModel.value.trim(),
     systemPrompt: settingsPrompt.value,
     opacity: Number(settingsOpacity.value),
+    theme: settingsColor.value,
   };
   const result = await window.ghostless.saveSettings(payload);
   if (result.ok) {
     updateAiMeta(result.config);
+    applyAppearance(settingsColor.value, Number(settingsOpacity.value));
     settingsStatus.textContent = "Saved.";
     setTimeout(() => {
       if (document.body.dataset.view === "settings") {
@@ -501,6 +542,9 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
   lastAttempt = { prompt, image: imageDataUrl };
   showAnswerView();
   setBusy(true);
+  // Hand focus back to the app the user came from the moment they send, so they
+  // can keep typing there while the answer streams into ghostless.
+  void window.ghostless.returnFocus();
   aiStatusEl.textContent = "Thinking...";
   streamingAnswer = "";
   setAnswer("", "idle");
@@ -624,6 +668,10 @@ promptInput.addEventListener("keydown", async (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     await handleAsk();
+  } else if (event.key === "Escape") {
+    // Esc = done here for now: hand focus back to the app you came from.
+    event.preventDefault();
+    void window.ghostless.returnFocus();
   }
 });
 
@@ -743,6 +791,21 @@ settingsShowKeyBtn.addEventListener("click", () => {
 
 settingsOpacity.addEventListener("input", () => {
   settingsOpacityValue.textContent = formatOpacity(Number(settingsOpacity.value));
+  applyAppearance(settingsColor.value, Number(settingsOpacity.value));
+});
+
+settingsColor.addEventListener("input", () => {
+  applyAppearance(settingsColor.value, Number(settingsOpacity.value));
+});
+
+// Preset swatches: set the colour picker and live-preview immediately.
+settingsSwatches.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const color = target.dataset.color;
+  if (!color) return;
+  settingsColor.value = color;
+  applyAppearance(color, Number(settingsOpacity.value));
 });
 
 // --- Answer nav arrows: scroll the answer box by ~a page ---
@@ -778,6 +841,11 @@ const init = async () => {
 
   const aiConfig = await window.ghostless.getAiConfig();
   updateAiMeta(aiConfig);
+
+  // Apply the saved appearance (background colour + opacity) on startup.
+  const saved = await window.ghostless.getSettings();
+  applyAppearance(saved.theme || DEFAULT_THEME, saved.opacity ?? 1);
+
   setAnswer("Ask anything. Enter to send, Shift+Enter for a new line.", "idle");
 
   // Initial button/view state
@@ -791,11 +859,28 @@ const init = async () => {
 
   // First-run convenience: if there's no API key yet, drop the user straight
   // into Settings so they can paste one without hunting for the button.
+  // Note: we deliberately do NOT focus anything on launch. ghostless is a
+  // non-activating overlay — it must never steal focus from the app the user is
+  // working in (e.g. a chat they're typing in). Focus happens only when they
+  // click into ghostless.
   const needsKey = aiConfig.provider !== "ollama" && !aiConfig.apiKeyConfigured;
   if (needsKey) {
     await openSettings();
   }
 };
+
+// Clicking an empty part of the panel (not a button, field, link or the answer
+// text) focuses the prompt, so a single click into ghostless lets you type.
+document.querySelector(".panel")?.addEventListener("mousedown", (event) => {
+  if (document.body.dataset.view !== "answer") return;
+  const t = event.target;
+  if (
+    t instanceof HTMLElement &&
+    !t.closest("button, textarea, input, select, a, .answer, .answer-nav")
+  ) {
+    promptInput.focus();
+  }
+});
 
 window.ghostless.onStatus((status) => {
   setUi(status);

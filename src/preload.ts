@@ -58,6 +58,7 @@ type AppSettingsPayload = {
   model: string;
   systemPrompt: string;
   opacity: number;
+  theme: string;
 };
 
 type SaveSettingsResult = {
@@ -79,6 +80,8 @@ const api = {
   getStatus: () =>
     ipcRenderer.invoke("get-status") as Promise<StatusPayload>,
   quitApp: () => ipcRenderer.invoke("quit-app") as Promise<void>,
+  returnFocus: () =>
+    ipcRenderer.invoke("return-focus") as Promise<{ ok: boolean }>,
 
   // --- AI ---
   getAiConfig: () =>
