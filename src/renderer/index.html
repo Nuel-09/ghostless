@@ -76,12 +76,6 @@
         color: inherit;
       }
 
-      /* Also blank the textarea caret while hidden, so a blinking cursor
-         doesn't reveal activity. */
-      body[data-enabled="on"] textarea {
-        caret-color: transparent;
-      }
-
       .panel {
         position: relative;
         width: 420px;
@@ -945,6 +939,44 @@
         text-align: right;
       }
 
+      .settings-field .color-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .settings-field input[type="color"] {
+        width: 44px;
+        height: 30px;
+        padding: 2px;
+        border-radius: 8px;
+        border: 1px solid var(--field-border);
+        background: var(--field-bg);
+        cursor: pointer;
+        -webkit-app-region: no-drag;
+      }
+
+      .color-swatches {
+        display: inline-flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      button.swatch {
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        box-shadow: none;
+        cursor: pointer;
+      }
+
+      button.swatch:hover {
+        transform: translateY(-1px);
+        border-color: var(--accent-strong);
+      }
+
       .settings-status {
         font-size: 11px;
         color: var(--ok);
@@ -1154,7 +1186,23 @@
           </div>
 
           <div class="settings-field">
-            <label for="settings-opacity">Window opacity</label>
+            <label for="settings-color">Background colour</label>
+            <div class="color-row">
+              <input id="settings-color" type="color" value="#282a36" />
+              <span class="color-swatches" id="settings-swatches">
+                <button type="button" class="swatch" data-color="#282a36" title="Charcoal" style="background:#282a36"></button>
+                <button type="button" class="swatch" data-color="#1b2a4a" title="Midnight blue" style="background:#1b2a4a"></button>
+                <button type="button" class="swatch" data-color="#243b2e" title="Forest" style="background:#243b2e"></button>
+                <button type="button" class="swatch" data-color="#3a2347" title="Plum" style="background:#3a2347"></button>
+                <button type="button" class="swatch" data-color="#4a1f22" title="Maroon" style="background:#4a1f22"></button>
+                <button type="button" class="swatch" data-color="#e8e6df" title="Paper (light)" style="background:#e8e6df"></button>
+              </span>
+            </div>
+            <div class="hint">Text colour adapts automatically to stay readable.</div>
+          </div>
+
+          <div class="settings-field">
+            <label for="settings-opacity">Background opacity</label>
             <div class="opacity-row">
               <input
                 id="settings-opacity"
@@ -1166,6 +1214,7 @@
               />
               <span class="opacity-value" id="settings-opacity-value">100%</span>
             </div>
+            <div class="hint">How see-through the panel is — text stays solid.</div>
           </div>
 
           <div class="settings-field">

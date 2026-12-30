@@ -26,8 +26,11 @@ export type AppSettings = {
   apiKey?: string;
   model?: string;
   systemPrompt?: string;
-  opacity?: number; // window opacity, 0.3–1
+  opacity?: number; // panel background opacity, 0.3–1
+  theme?: string; // panel background colour, "#rrggbb"
 };
+
+const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/;
 
 type Settings = {
   windowBounds?: WindowBounds;
@@ -121,6 +124,9 @@ const coerceAppSettings = (value: unknown): AppSettings => {
   }
   const opacity = clampOpacity(v.opacity);
   if (opacity !== null) out.opacity = opacity;
+  if (typeof v.theme === "string" && HEX_COLOUR.test(v.theme)) {
+    out.theme = v.theme.toLowerCase();
+  }
 
   return out;
 };

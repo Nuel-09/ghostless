@@ -19,7 +19,6 @@ import {
   saveWindowBounds,
   loadAppSettings,
   saveAppSettings,
-  clampOpacity,
   type WindowBounds,
 } from "./settings";
 
@@ -703,7 +702,9 @@ const applyWindowState = () => {
   mainWindow.setIgnoreMouseEvents(clickThrough, { forward: true });
 
   if (!mainWindow.isVisible()) {
-    mainWindow.show();
+    // showInactive: appear WITHOUT stealing focus from whatever app the user is
+    // working in. They click ghostless only when they actually want to type.
+    mainWindow.showInactive();
   }
 };
 
@@ -790,14 +791,6 @@ const persistBounds = () => {
   }, 400);
 };
 
-// Apply a window opacity (whole-window, including the glass). Falls back to
-// fully opaque when no valid value is saved.
-const applyOpacity = (value: unknown) => {
-  if (!mainWindow) return;
-  const opacity = clampOpacity(value) ?? 1;
-  mainWindow.setOpacity(opacity);
-};
-
 const createWindow = () => {
   // Restore the last window position/size if it's still on a visible display.
   const saved = loadWindowBounds();
@@ -829,7 +822,6 @@ const createWindow = () => {
 
   mainWindow.setAlwaysOnTop(true, "screen-saver");
   applyWindowState();
-  applyOpacity(loadAppSettings().opacity);
   mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
 
   mainWindow.on("closed", () => {
@@ -942,6 +934,17 @@ ipcMain.handle("quit-app", () => {
   app.quit();
 });
 
+// Hand keyboard focus back to whatever app was in front before the user clicked
+// into ghostless — called right after they send a prompt or press Esc, so they
+// can keep typing where they were (Spotlight/Raycast-style). Blurring our window
+// lets Windows re-activate the previously active window. We never install a
+// global hook or spoof focus: while the user is actually typing in ghostless, it
+// genuinely holds focus; this only hands it back on their own send/dismiss.
+ipcMain.handle("return-focus", () => {
+  mainWindow?.blur();
+  return { ok: true };
+});
+
 ipcMain.handle("get-ai-config", () => getAiConfigPayload());
 
 // --- In-app settings (provider / key / model / prompt / opacity) ------------
@@ -955,6 +958,7 @@ ipcMain.handle("get-settings", () => {
     model: saved.model ?? "",
     systemPrompt: saved.systemPrompt ?? "",
     opacity: saved.opacity ?? 1,
+    theme: saved.theme ?? "",
   };
 });
 
@@ -962,7 +966,8 @@ ipcMain.handle("get-settings", () => {
 // resulting effective AI config so the header can refresh immediately.
 ipcMain.handle("save-settings", (_event, payload: unknown) => {
   saveAppSettings(payload);
-  applyOpacity(loadAppSettings().opacity);
+  // Opacity and theme are applied in the renderer (CSS), since setOpacity is a
+  // no-op on transparent windows on Windows.
   return { ok: true, config: getAiConfigPayload() };
 });
 
@@ -1021,7 +1026,7 @@ ipcMain.handle(
         }
       } finally {
         if (mainWindow && wasVisible) {
-          mainWindow.show();
+          mainWindow.showInactive();
           applyWindowState();
         }
       }
