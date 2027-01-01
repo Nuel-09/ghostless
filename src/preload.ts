@@ -52,6 +52,21 @@ type NewNote = {
 type CaptureResult = { ok: boolean; dataUrl?: string; error?: string };
 type NotesResult = { ok: boolean; notes: Note[]; error?: string };
 
+type AppSettingsPayload = {
+  provider: "" | AiProvider;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  opacity: number;
+  theme: string;
+};
+
+type SaveSettingsResult = {
+  ok: boolean;
+  config: AiConfigPayload;
+  error?: string;
+};
+
 const api = {
   // --- Protection & window controls ---
   toggleProtection: () =>
@@ -65,10 +80,16 @@ const api = {
   getStatus: () =>
     ipcRenderer.invoke("get-status") as Promise<StatusPayload>,
   quitApp: () => ipcRenderer.invoke("quit-app") as Promise<void>,
+  returnFocus: () =>
+    ipcRenderer.invoke("return-focus") as Promise<{ ok: boolean }>,
 
   // --- AI ---
   getAiConfig: () =>
     ipcRenderer.invoke("get-ai-config") as Promise<AiConfigPayload>,
+  getSettings: () =>
+    ipcRenderer.invoke("get-settings") as Promise<AppSettingsPayload>,
+  saveSettings: (settings: Partial<AppSettingsPayload>) =>
+    ipcRenderer.invoke("save-settings", settings) as Promise<SaveSettingsResult>,
   ask: (prompt: string, imageDataUrl?: string) =>
     ipcRenderer.invoke("ask", prompt, imageDataUrl) as Promise<AskResult>,
   stopRequest: () =>
@@ -140,4 +161,4 @@ const api = {
   },
 };
 
-contextBridge.exposeInMainWorld("clueless", api);
+contextBridge.exposeInMainWorld("ghostless", api);

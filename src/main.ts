@@ -14,6 +14,13 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { loadNotes, saveNote, deleteNote, type NewNote } from "./notes";
+import {
+  loadWindowBounds,
+  saveWindowBounds,
+  loadAppSettings,
+  saveAppSettings,
+  type WindowBounds,
+} from "./settings";
 
 const envPath = path.join(__dirname, "..", ".env"); // path to the .env file
 
@@ -22,7 +29,7 @@ if (fs.existsSync(envPath)) {
     process.loadEnvFile(envPath);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[clueeless] Could not load .env: ${message}`);
+    console.error(`[ghostless] Could not load .env: ${message}`);
   }
 }
 
@@ -89,6 +96,16 @@ const READ_SCREEN_PROMPT =
   "Transcribe all readable text in this screenshot exactly as it appears, " +
   "preserving line breaks and order. Output only the transcribed text, with " +
   "no commentary. If there is no readable text, reply exactly: (no text found).";
+
+// Default assistant behaviour when the user hasn't set their own prompt.
+// Keeps answers short and to the point — and for objective / multiple-choice
+// questions, leads with the answer itself (e.g. the letter) instead of an essay.
+const DEFAULT_SYSTEM_PROMPT =
+  "You are a concise, direct assistant. Answer straight away with no preamble " +
+  "or filler. For multiple-choice or objective questions, state the correct " +
+  "option first (e.g. the letter and the answer), then at most one short line " +
+  "of reasoning only if it genuinely helps. Expand into detail only when the " +
+  "user clearly asks for it. Use Markdown only when it aids clarity.";
 
 // ---------------------------------------------------------------------------
 // Window sizes
@@ -261,10 +278,10 @@ const detectProvider = (
 };
 
 /**
- * A sensible default model per provider, used only when CLUEELESS_AI_MODEL is
- * not set — so a key alone is enough to start, without editing the codebase.
- * The active model is always shown in the app header, and setting
- * CLUEELESS_AI_MODEL overrides this.
+ * A sensible default model per provider, used only when no model is set in
+ * Settings or GHOSTLESS_AI_MODEL — so a key alone is enough to start, without
+ * editing the codebase. The active model is always shown in the app header,
+ * and a model set in Settings or GHOSTLESS_AI_MODEL overrides this.
  */
 const defaultModelFor = (provider: AiProvider): string => {
   switch (provider) {
@@ -277,11 +294,21 @@ const defaultModelFor = (provider: AiProvider): string => {
   }
 };
 
-const getAiConfig = (): AiConfig => {
-  const apiKey = process.env.CLUEELESS_AI_API_KEY?.trim() || "";
-  const provider = detectProvider(process.env.CLUEELESS_AI_PROVIDER, apiKey);
+// Read an AI config env var by its current GHOSTLESS_AI_* name, falling back to
+// the legacy CLUEELESS_AI_* name so existing .env files keep working after the
+// rebrand.
+const aiEnv = (suffix: string): string | undefined =>
+  process.env[`GHOSTLESS_AI_${suffix}`] ?? process.env[`CLUEELESS_AI_${suffix}`];
 
-  let endpoint = process.env.CLUEELESS_AI_ENDPOINT?.trim() || "";
+const getAiConfig = (): AiConfig => {
+  // Precedence for every field: in-app Settings (settings.json) → .env → default.
+  // This lets the user configure everything from the UI without touching .env.
+  const saved = loadAppSettings();
+
+  const apiKey = saved.apiKey || aiEnv("API_KEY")?.trim() || "";
+  const provider = detectProvider(saved.provider || aiEnv("PROVIDER"), apiKey);
+
+  let endpoint = aiEnv("ENDPOINT")?.trim() || "";
   if (!endpoint) {
     if (provider === "ollama") {
       endpoint = "http://localhost:11434/api/generate";
@@ -293,9 +320,17 @@ const getAiConfig = (): AiConfig => {
   }
 
   const model =
-    process.env.CLUEELESS_AI_MODEL?.trim() || defaultModelFor(provider);
-  const systemPrompt = process.env.CLUEELESS_AI_SYSTEM?.trim() || "";
-  const timeoutMs = Number(process.env.CLUEELESS_AI_TIMEOUT_MS) || 30000;
+    saved.model || aiEnv("MODEL")?.trim() || defaultModelFor(provider);
+
+  // The user's own prompt is EXTRA instructions added on top of the built-in
+  // concise behaviour, not a replacement — so answers stay short and direct
+  // whether or not they add context like "I'm in a coding interview".
+  const extraPrompt = saved.systemPrompt || aiEnv("SYSTEM")?.trim() || "";
+  const systemPrompt = extraPrompt
+    ? `${DEFAULT_SYSTEM_PROMPT}\n\n${extraPrompt}`
+    : DEFAULT_SYSTEM_PROMPT;
+
+  const timeoutMs = Number(aiEnv("TIMEOUT_MS")) || 30000;
 
   return { provider, endpoint, model, apiKey, systemPrompt, timeoutMs };
 };
@@ -396,8 +431,8 @@ const streamOpenAiCompatible = async (
   }
   if (config.endpoint.includes("openrouter.ai")) {
     headers["HTTP-Referer"] =
-      "https://github.com/oduwoleeyinojuoluwa44/Clueless-";
-    headers["X-Title"] = "Clueeless";
+      "https://github.com/Nuel-09/ghostless";
+    headers["X-Title"] = "Ghostless";
   }
 
   const response = await fetch(config.endpoint, {
@@ -633,7 +668,7 @@ const applyWindowState = () => {
     lastProtectionError =
       error instanceof Error ? error.message : String(error);
     console.error(
-      `[clueeless] setContentProtection failed: ${lastProtectionError}`,
+      `[ghostless] setContentProtection failed: ${lastProtectionError}`,
     );
   }
 
@@ -641,11 +676,11 @@ const applyWindowState = () => {
     const support = getProtectionSupport();
     if (support.level === "none") {
       console.warn(
-        `[clueeless] PROTECTION REQUESTED BUT UNSUPPORTED — ${support.detail}`,
+        `[ghostless] PROTECTION REQUESTED BUT UNSUPPORTED — ${support.detail}`,
       );
     } else if (support.level === "weak" && !warnedNoSupport) {
       console.warn(
-        `[clueeless] Protection is WEAK on this system — ${support.detail}`,
+        `[ghostless] Protection is WEAK on this system — ${support.detail}`,
       );
       warnedNoSupport = true;
     }
@@ -667,7 +702,9 @@ const applyWindowState = () => {
   mainWindow.setIgnoreMouseEvents(clickThrough, { forward: true });
 
   if (!mainWindow.isVisible()) {
-    mainWindow.show();
+    // showInactive: appear WITHOUT stealing focus from whatever app the user is
+    // working in. They click ghostless only when they actually want to type.
+    mainWindow.showInactive();
   }
 };
 
@@ -691,7 +728,10 @@ const startShareGuard = () => {
     } finally {
       shareGuardChecking = false;
     }
-  }, 2000);
+    // 3s (was 2s): Share Guard spawns a process-list command each tick, so a
+    // slightly longer interval noticeably lowers idle CPU with no practical
+    // loss — a share/record app being detected ~1s later is harmless.
+  }, 3000);
 };
 
 // ---------------------------------------------------------------------------
@@ -725,10 +765,45 @@ const createTrayIcon = (): Electron.NativeImage => {
 // Window creation
 // ---------------------------------------------------------------------------
 
+// Is a saved rectangle still visible on at least one connected display? Guards
+// against restoring a window off-screen after a monitor is unplugged.
+const boundsVisible = (b: WindowBounds): boolean =>
+  screen.getAllDisplays().some((d) => {
+    const wa = d.workArea;
+    return (
+      b.x < wa.x + wa.width &&
+      b.x + b.width > wa.x &&
+      b.y < wa.y + wa.height &&
+      b.y + b.height > wa.y
+    );
+  });
+
+// Debounced persistence of the window position/size.
+let persistBoundsTimer: NodeJS.Timeout | null = null;
+const persistBounds = () => {
+  if (!mainWindow || collapsed) return;
+  if (persistBoundsTimer) clearTimeout(persistBoundsTimer);
+  persistBoundsTimer = setTimeout(() => {
+    if (!mainWindow || collapsed) return;
+    const [x, y] = mainWindow.getPosition();
+    const [width, height] = mainWindow.getSize();
+    saveWindowBounds({ x, y, width, height });
+  }, 400);
+};
+
 const createWindow = () => {
+  // Restore the last window position/size if it's still on a visible display.
+  const saved = loadWindowBounds();
+  const useSaved = saved !== null && boundsVisible(saved);
+  if (useSaved && saved) {
+    expandedSize = { width: saved.width, height: saved.height };
+  }
+
   mainWindow = new BrowserWindow({
-    width: 460,
-    height: 520,
+    width: useSaved && saved ? saved.width : EXPANDED_SIZE.width,
+    height: useSaved && saved ? saved.height : EXPANDED_SIZE.height,
+    x: useSaved && saved ? saved.x : undefined,
+    y: useSaved && saved ? saved.y : undefined,
     transparent: true,
     alwaysOnTop: true,
     frame: false,
@@ -754,11 +829,16 @@ const createWindow = () => {
   });
 
   // Remember the size the user drags the expanded window to (ignore the
-  // programmatic collapse/expand resizes).
+  // programmatic collapse/expand resizes), and persist position + size.
   mainWindow.on("resize", () => {
     if (!mainWindow || collapsed) return;
     const [w, h] = mainWindow.getSize();
     expandedSize = { width: w, height: h };
+    persistBounds();
+  });
+
+  mainWindow.on("move", () => {
+    persistBounds();
   });
 
   emitStatus();
@@ -771,7 +851,7 @@ const createWindow = () => {
 const createTray = () => {
   const icon = createTrayIcon();
   tray = new Tray(icon);
-  tray.setToolTip("Clueeless");
+  tray.setToolTip("Ghostless");
 
   const contextMenu = Menu.buildFromTemplate([
     {
@@ -854,7 +934,42 @@ ipcMain.handle("quit-app", () => {
   app.quit();
 });
 
+// Hand keyboard focus back to whatever app was in front before the user clicked
+// into ghostless — called right after they send a prompt or press Esc, so they
+// can keep typing where they were (Spotlight/Raycast-style). Blurring our window
+// lets Windows re-activate the previously active window. We never install a
+// global hook or spoof focus: while the user is actually typing in ghostless, it
+// genuinely holds focus; this only hands it back on their own send/dismiss.
+ipcMain.handle("return-focus", () => {
+  mainWindow?.blur();
+  return { ok: true };
+});
+
 ipcMain.handle("get-ai-config", () => getAiConfigPayload());
+
+// --- In-app settings (provider / key / model / prompt / opacity) ------------
+// Return the saved, user-editable settings so the Settings panel can prefill
+// its fields. These are the raw saved values (not the env/default fallbacks).
+ipcMain.handle("get-settings", () => {
+  const saved = loadAppSettings();
+  return {
+    provider: saved.provider ?? "",
+    apiKey: saved.apiKey ?? "",
+    model: saved.model ?? "",
+    systemPrompt: saved.systemPrompt ?? "",
+    opacity: saved.opacity ?? 1,
+    theme: saved.theme ?? "",
+  };
+});
+
+// Persist settings from the UI, apply the opacity live, and return the
+// resulting effective AI config so the header can refresh immediately.
+ipcMain.handle("save-settings", (_event, payload: unknown) => {
+  saveAppSettings(payload);
+  // Opacity and theme are applied in the renderer (CSS), since setOpacity is a
+  // no-op on transparent windows on Windows.
+  return { ok: true, config: getAiConfigPayload() };
+});
 
 ipcMain.handle("clear-history", () => {
   conversationHistory = [];
@@ -911,7 +1026,7 @@ ipcMain.handle(
         }
       } finally {
         if (mainWindow && wasVisible) {
-          mainWindow.show();
+          mainWindow.showInactive();
           applyWindowState();
         }
       }
@@ -991,13 +1106,14 @@ ipcMain.handle(
     return {
       ok: false,
       error:
-        "Set CLUEELESS_AI_MODEL (e.g. openai/gpt-4o-mini or anthropic/claude-3.5-sonnet).",
+        "No model set. Open Settings (⚙) to choose one, or set GHOSTLESS_AI_MODEL.",
     };
   }
   if (config.provider !== "ollama" && !config.apiKey) {
     return {
       ok: false,
-      error: "Set CLUEELESS_AI_API_KEY to your OpenRouter (or other) API key.",
+      error:
+        "No API key set. Open Settings (⚙) and paste your API key, or set GHOSTLESS_AI_API_KEY.",
     };
   }
 
@@ -1095,14 +1211,17 @@ if (!hasSingleInstancelock) {
 app.whenReady().then(() => {
   const support = getProtectionSupport();
   console.log(
-    `[clueeless] Capture protection support: ${support.level.toUpperCase()} — ${support.detail}`,
+    `[ghostless] Capture protection support: ${support.level.toUpperCase()} — ${support.detail}`,
   );
 
   if (!hasSingleInstancelock) return;
 
   createWindow();
   createTray();
-  startShareGuard();
+
+  // Perf: let the window paint and settle first, then begin Share Guard
+  // polling (which spawns a process-list command). Keeps startup snappy.
+  setTimeout(startShareGuard, 1500);
 
   // --- Global shortcuts ---
 

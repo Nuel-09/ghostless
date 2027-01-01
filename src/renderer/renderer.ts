@@ -1,13 +1,18 @@
 declare global {
   interface Window {
-    clueless: {
+    ghostless: {
       toggleProtection: () => Promise<StatusPayload>;
       toggleCollapse: () => Promise<StatusPayload>;
       toggleAutoHide: () => Promise<StatusPayload>;
       toggleClickThrough: () => Promise<StatusPayload>;
       getStatus: () => Promise<StatusPayload>;
       quitApp: () => Promise<void>;
+      returnFocus: () => Promise<{ ok: boolean }>;
       getAiConfig: () => Promise<AiConfigPayload>;
+      getSettings: () => Promise<AppSettingsPayload>;
+      saveSettings: (
+        settings: Partial<AppSettingsPayload>,
+      ) => Promise<SaveSettingsResult>;
       ask: (prompt: string, imageDataUrl?: string) => Promise<AskResult>;
       stopRequest: () => Promise<{ ok: boolean; stopped: boolean }>;
       clearHistory: () => Promise<{ ok: boolean }>;
@@ -79,6 +84,21 @@ type AskResult = {
   model?: string;
 };
 
+type AppSettingsPayload = {
+  provider: "" | AiProvider;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  opacity: number;
+  theme: string;
+};
+
+type SaveSettingsResult = {
+  ok: boolean;
+  config: AiConfigPayload;
+  error?: string;
+};
+
 // ---------------------------------------------------------------------------
 // marked — loaded via script tag in index.html, available as global
 // ---------------------------------------------------------------------------
@@ -107,11 +127,29 @@ const saveBtn = document.getElementById("save-button");
 const screenshotBtn = document.getElementById("screenshot-button");
 const readBtn = document.getElementById("read-button");
 const notesBtn = document.getElementById("notes-button");
+const clickBtn = document.getElementById("clickthrough-button");
+const clickHint = document.getElementById("clickthrough-hint");
+const settingsBtn = document.getElementById("settings-button");
+const settingsCloseBtn = document.getElementById("settings-close");
+const settingsSaveBtn = document.getElementById("settings-save");
+const settingsShowKeyBtn = document.getElementById("settings-show-key");
+const settingsProvider = document.getElementById("settings-provider");
+const settingsKey = document.getElementById("settings-key");
+const settingsModel = document.getElementById("settings-model");
+const settingsPrompt = document.getElementById("settings-prompt");
+const settingsOpacity = document.getElementById("settings-opacity");
+const settingsOpacityValue = document.getElementById("settings-opacity-value");
+const settingsColor = document.getElementById("settings-color");
+const settingsSwatches = document.getElementById("settings-swatches");
+const settingsStatus = document.getElementById("settings-status");
 const notesCloseBtn = document.getElementById("notes-close");
 const removeAttachmentBtn = document.getElementById("remove-attachment");
 const attachmentThumb = document.getElementById("attachment-thumb");
 const notesListEl = document.getElementById("notes-list");
 const answerEl = document.getElementById("answer");
+const answerNav = document.getElementById("answer-nav");
+const answerUpBtn = document.getElementById("answer-up");
+const answerDownBtn = document.getElementById("answer-down");
 const aiMetaEl = document.getElementById("ai-meta");
 const aiStatusEl = document.getElementById("ai-status");
 const spinnerEl = document.getElementById("spinner");
@@ -133,11 +171,29 @@ if (
   !(screenshotBtn instanceof HTMLButtonElement) ||
   !(readBtn instanceof HTMLButtonElement) ||
   !(notesBtn instanceof HTMLButtonElement) ||
+  !(clickBtn instanceof HTMLButtonElement) ||
+  !(clickHint instanceof HTMLElement) ||
+  !(settingsBtn instanceof HTMLButtonElement) ||
+  !(settingsCloseBtn instanceof HTMLButtonElement) ||
+  !(settingsSaveBtn instanceof HTMLButtonElement) ||
+  !(settingsShowKeyBtn instanceof HTMLButtonElement) ||
+  !(settingsProvider instanceof HTMLSelectElement) ||
+  !(settingsKey instanceof HTMLInputElement) ||
+  !(settingsModel instanceof HTMLInputElement) ||
+  !(settingsPrompt instanceof HTMLTextAreaElement) ||
+  !(settingsOpacity instanceof HTMLInputElement) ||
+  !(settingsOpacityValue instanceof HTMLElement) ||
+  !(settingsColor instanceof HTMLInputElement) ||
+  !(settingsSwatches instanceof HTMLElement) ||
+  !(settingsStatus instanceof HTMLElement) ||
   !(notesCloseBtn instanceof HTMLButtonElement) ||
   !(removeAttachmentBtn instanceof HTMLButtonElement) ||
   !(attachmentThumb instanceof HTMLImageElement) ||
   !(notesListEl instanceof HTMLElement) ||
   !(answerEl instanceof HTMLElement) ||
+  !(answerNav instanceof HTMLElement) ||
+  !(answerUpBtn instanceof HTMLButtonElement) ||
+  !(answerDownBtn instanceof HTMLButtonElement) ||
   !(aiMetaEl instanceof HTMLElement) ||
   !(aiStatusEl instanceof HTMLElement) ||
   !(spinnerEl instanceof HTMLElement)
@@ -180,6 +236,42 @@ const setUi = (status: StatusPayload) => {
     tooltip = `Stealth ON but NOT reliable here — you may still be visible. ${status.protectionDetail}`;
   }
   collapseBtn.title = tooltip;
+
+  // Reflect click-through (mouse pass-through) state in the toggle + hint.
+  clickBtn.dataset.active = status.clickThrough ? "on" : "off";
+  clickHint.style.display = status.clickThrough ? "block" : "none";
+};
+
+// --- Appearance: background colour + opacity ------------------------------
+
+const DEFAULT_THEME = "#282a36";
+const rootStyle = document.documentElement.style;
+
+const hexToRgb = (hex: string): { r: number; g: number; b: number } => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return { r: 40, g: 42, b: 54 }; // default charcoal
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+};
+
+// Paint the panel/nub background in the chosen colour at an opacity-scaled
+// alpha, and flip the text colour to whatever stays readable on it. Done in
+// CSS because Electron's setOpacity is a no-op on transparent windows.
+const applyAppearance = (bgHex: string, opacity: number) => {
+  const { r, g, b } = hexToRgb(bgHex || DEFAULT_THEME);
+  const o = Math.min(1, Math.max(0.3, Number.isFinite(opacity) ? opacity : 1));
+  const top = (0.9 * o).toFixed(3);
+  const bottom = Math.max(0, 0.9 * o - 0.18).toFixed(3);
+  rootStyle.setProperty(
+    "--panel-bg",
+    `linear-gradient(150deg, rgba(${r}, ${g}, ${b}, ${top}), rgba(${r}, ${g}, ${b}, ${bottom}))`,
+  );
+
+  // Relative luminance → choose dark text on light backgrounds, light on dark.
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const dark = lum < 0.55;
+  rootStyle.setProperty("--text", dark ? "rgba(255,255,255,0.94)" : "rgba(12,14,20,0.96)");
+  rootStyle.setProperty("--muted", dark ? "rgba(255,255,255,0.62)" : "rgba(12,14,20,0.6)");
 };
 
 const updateAiMeta = (config: AiConfigPayload) => {
@@ -222,6 +314,15 @@ const renderMarkdown = (text: string) => {
   }
 };
 
+// Show the up/down nav arrows only when the answer actually overflows and the
+// answer view is showing (not notes/settings).
+const updateAnswerNav = () => {
+  const view = document.body.dataset.view;
+  const inAnswerView = !view || view === "answer";
+  const overflowing = answerEl.scrollHeight > answerEl.clientHeight + 4;
+  answerNav.style.display = inAnswerView && overflowing ? "flex" : "none";
+};
+
 const setAnswer = (
   message: string,
   tone: "ok" | "error" | "idle" = "ok",
@@ -235,6 +336,7 @@ const setAnswer = (
   }
   // Auto-scroll to bottom
   answerEl.scrollTop = answerEl.scrollHeight;
+  updateAnswerNav();
 };
 
 // --- View switching (answer <-> notes) -------------------------------------
@@ -242,11 +344,22 @@ const setAnswer = (
 const showAnswerView = () => {
   document.body.dataset.view = "answer";
   notesBtn.dataset.active = "off";
+  settingsBtn.dataset.active = "off";
+  updateAnswerNav();
 };
 
 const showNotesView = () => {
   document.body.dataset.view = "notes";
   notesBtn.dataset.active = "on";
+  settingsBtn.dataset.active = "off";
+  updateAnswerNav();
+};
+
+const showSettingsView = () => {
+  document.body.dataset.view = "settings";
+  notesBtn.dataset.active = "off";
+  settingsBtn.dataset.active = "on";
+  updateAnswerNav();
 };
 
 // --- Screenshot attachment --------------------------------------------------
@@ -269,7 +382,7 @@ const clearAttachment = () => {
 
 // Capture the screen; returns a data URL or null (and shows the error).
 const captureOrError = async (): Promise<string | null> => {
-  const result = await window.clueless.captureScreen();
+  const result = await window.ghostless.captureScreen();
   if (!result.ok || !result.dataUrl) {
     showAnswerView();
     setAnswer(result.error ?? "Could not capture the screen.", "error");
@@ -336,7 +449,7 @@ const renderNotes = (notes: Note[]) => {
     deleteNoteBtn.className = "ghost";
     deleteNoteBtn.textContent = "Delete";
     deleteNoteBtn.addEventListener("click", async () => {
-      const res = await window.clueless.deleteNote(note.id);
+      const res = await window.ghostless.deleteNote(note.id);
       renderNotes(res.notes);
     });
 
@@ -354,7 +467,7 @@ const renderNotes = (notes: Note[]) => {
 
 const openNotes = async () => {
   showNotesView();
-  const res = await window.clueless.listNotes();
+  const res = await window.ghostless.listNotes();
   renderNotes(res.notes);
 };
 
@@ -372,6 +485,53 @@ const copyText = async (text: string) => {
   }
 };
 
+// --- Settings panel ---------------------------------------------------------
+
+const formatOpacity = (value: number) => `${Math.round(value * 100)}%`;
+
+// Load saved settings into the form and show the panel.
+const openSettings = async () => {
+  showSettingsView();
+  const s = await window.ghostless.getSettings();
+  settingsProvider.value = s.provider ?? "";
+  settingsKey.value = s.apiKey ?? "";
+  settingsKey.type = "password";
+  settingsShowKeyBtn.textContent = "Show";
+  settingsModel.value = s.model ?? "";
+  settingsPrompt.value = s.systemPrompt ?? "";
+  const opacity = typeof s.opacity === "number" ? s.opacity : 1;
+  settingsOpacity.value = String(opacity);
+  settingsOpacityValue.textContent = formatOpacity(opacity);
+  settingsColor.value = s.theme || DEFAULT_THEME;
+  settingsStatus.textContent = "";
+};
+
+// Save the form back to the main process and refresh the header.
+const saveSettings = async () => {
+  const provider = settingsProvider.value;
+  const payload: Partial<AppSettingsPayload> = {
+    provider: (provider === "" ? "" : (provider as AiProvider)),
+    apiKey: settingsKey.value.trim(),
+    model: settingsModel.value.trim(),
+    systemPrompt: settingsPrompt.value,
+    opacity: Number(settingsOpacity.value),
+    theme: settingsColor.value,
+  };
+  const result = await window.ghostless.saveSettings(payload);
+  if (result.ok) {
+    updateAiMeta(result.config);
+    applyAppearance(settingsColor.value, Number(settingsOpacity.value));
+    settingsStatus.textContent = "Saved.";
+    setTimeout(() => {
+      if (document.body.dataset.view === "settings") {
+        settingsStatus.textContent = "";
+      }
+    }, 2000);
+  } else {
+    settingsStatus.textContent = result.error ?? "Could not save settings.";
+  }
+};
+
 // ---------------------------------------------------------------------------
 // Ask handler
 // ---------------------------------------------------------------------------
@@ -382,6 +542,9 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
   lastAttempt = { prompt, image: imageDataUrl };
   showAnswerView();
   setBusy(true);
+  // Hand focus back to the app the user came from the moment they send, so they
+  // can keep typing there while the answer streams into ghostless.
+  void window.ghostless.returnFocus();
   aiStatusEl.textContent = "Thinking...";
   streamingAnswer = "";
   setAnswer("", "idle");
@@ -389,7 +552,7 @@ const runAsk = async (prompt: string, imageDataUrl?: string) => {
   saveBtn.style.display = "none";
   retryBtn.style.display = "none";
 
-  const result: AskResult = await window.clueless.ask(prompt, imageDataUrl);
+  const result: AskResult = await window.ghostless.ask(prompt, imageDataUrl);
 
   if (result.ok && result.answer) {
     lastFullAnswer = result.answer.trim();
@@ -440,24 +603,26 @@ const handleAsk = async () => {
 // Streaming event handlers
 // ---------------------------------------------------------------------------
 
-window.clueless.onAskStreamStart(() => {
+window.ghostless.onAskStreamStart(() => {
   isStreaming = true;
   streamingAnswer = "";
 });
 
-window.clueless.onAskChunk((chunk: string) => {
+window.ghostless.onAskChunk((chunk: string) => {
   if (!isStreaming) return;
   streamingAnswer += chunk;
   // Render markdown in real-time as chunks arrive
   answerEl.innerHTML = renderMarkdown(streamingAnswer);
   answerEl.scrollTop = answerEl.scrollHeight;
+  updateAnswerNav();
 });
 
-window.clueless.onAskStreamEnd(() => {
+window.ghostless.onAskStreamEnd(() => {
   isStreaming = false;
+  updateAnswerNav();
 });
 
-window.clueless.onHistoryCleared(() => {
+window.ghostless.onHistoryCleared(() => {
   showAnswerView();
   setAnswer("Conversation history cleared.", "idle");
   lastFullAnswer = "";
@@ -471,18 +636,18 @@ window.clueless.onHistoryCleared(() => {
 // ---------------------------------------------------------------------------
 
 collapseBtn.addEventListener("click", async () => {
-  const status = await window.clueless.toggleCollapse();
+  const status = await window.ghostless.toggleCollapse();
   setUi(status);
 });
 
 nubExpand.addEventListener("click", async () => {
-  const status = await window.clueless.toggleCollapse();
+  const status = await window.ghostless.toggleCollapse();
   setUi(status);
 });
 
 // ✕ close button — quits the whole app.
 closeBtn.addEventListener("click", async () => {
-  await window.clueless.quitApp();
+  await window.ghostless.quitApp();
 });
 
 askBtn.addEventListener("click", async () => {
@@ -490,7 +655,7 @@ askBtn.addEventListener("click", async () => {
 });
 
 stopBtn.addEventListener("click", async () => {
-  await window.clueless.stopRequest();
+  await window.ghostless.stopRequest();
   aiStatusEl.textContent = "Stopped";
 });
 
@@ -503,6 +668,10 @@ promptInput.addEventListener("keydown", async (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     await handleAsk();
+  } else if (event.key === "Escape") {
+    // Esc = done here for now: hand focus back to the app you came from.
+    event.preventDefault();
+    void window.ghostless.returnFocus();
   }
 });
 
@@ -510,7 +679,7 @@ clearBtn.addEventListener("click", async () => {
   promptInput.value = "";
   clearAttachment();
   showAnswerView();
-  await window.clueless.clearHistory();
+  await window.ghostless.clearHistory();
   setAnswer("History cleared. Ask another prompt.", "idle");
   lastFullAnswer = "";
   copyBtn.style.display = "none";
@@ -531,7 +700,7 @@ copyBtn.addEventListener("click", async () => {
 // --- Save note ---
 saveBtn.addEventListener("click", async () => {
   if (!lastFullAnswer) return;
-  const result = await window.clueless.saveNote({
+  const result = await window.ghostless.saveNote({
     prompt: lastPrompt,
     answer: lastFullAnswer,
     provider: lastProvider,
@@ -571,7 +740,7 @@ const readScreen = async () => {
     aiStatusEl.textContent = "Error";
     return;
   }
-  const prompt = await window.clueless.getReadScreenPrompt();
+  const prompt = await window.ghostless.getReadScreenPrompt();
   await runAsk(prompt, dataUrl);
 };
 
@@ -580,6 +749,11 @@ readBtn.addEventListener("click", async () => {
 });
 
 // --- Notes panel open/close ---
+clickBtn.addEventListener("click", async () => {
+  const status = await window.ghostless.toggleClickThrough();
+  setUi(status);
+});
+
 notesBtn.addEventListener("click", async () => {
   if (document.body.dataset.view === "notes") {
     showAnswerView();
@@ -592,12 +766,68 @@ notesCloseBtn.addEventListener("click", () => {
   showAnswerView();
 });
 
+// --- Settings panel open/close/save ---
+settingsBtn.addEventListener("click", async () => {
+  if (document.body.dataset.view === "settings") {
+    showAnswerView();
+  } else {
+    await openSettings();
+  }
+});
+
+settingsCloseBtn.addEventListener("click", () => {
+  showAnswerView();
+});
+
+settingsSaveBtn.addEventListener("click", async () => {
+  await saveSettings();
+});
+
+settingsShowKeyBtn.addEventListener("click", () => {
+  const show = settingsKey.type === "password";
+  settingsKey.type = show ? "text" : "password";
+  settingsShowKeyBtn.textContent = show ? "Hide" : "Show";
+});
+
+settingsOpacity.addEventListener("input", () => {
+  settingsOpacityValue.textContent = formatOpacity(Number(settingsOpacity.value));
+  applyAppearance(settingsColor.value, Number(settingsOpacity.value));
+});
+
+settingsColor.addEventListener("input", () => {
+  applyAppearance(settingsColor.value, Number(settingsOpacity.value));
+});
+
+// Preset swatches: set the colour picker and live-preview immediately.
+settingsSwatches.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const color = target.dataset.color;
+  if (!color) return;
+  settingsColor.value = color;
+  applyAppearance(color, Number(settingsOpacity.value));
+});
+
+// --- Answer nav arrows: scroll the answer box by ~a page ---
+const scrollAnswer = (direction: 1 | -1) => {
+  answerEl.scrollBy({
+    top: direction * Math.round(answerEl.clientHeight * 0.85),
+    behavior: "smooth",
+  });
+};
+
+answerUpBtn.addEventListener("click", () => scrollAnswer(-1));
+answerDownBtn.addEventListener("click", () => scrollAnswer(1));
+
+// The answer box resizes with the window — re-check whether arrows are needed.
+window.addEventListener("resize", updateAnswerNav);
+
 // --- Global-shortcut triggers from the main process ---
-window.clueless.onTriggerScreenshot(() => {
+window.ghostless.onTriggerScreenshot(() => {
   void takeScreenshot();
 });
 
-window.clueless.onTriggerReadScreen(() => {
+window.ghostless.onTriggerReadScreen(() => {
   void readScreen();
 });
 
@@ -606,11 +836,16 @@ window.clueless.onTriggerReadScreen(() => {
 // ---------------------------------------------------------------------------
 
 const init = async () => {
-  const status = await window.clueless.getStatus();
+  const status = await window.ghostless.getStatus();
   setUi(status);
 
-  const aiConfig = await window.clueless.getAiConfig();
+  const aiConfig = await window.ghostless.getAiConfig();
   updateAiMeta(aiConfig);
+
+  // Apply the saved appearance (background colour + opacity) on startup.
+  const saved = await window.ghostless.getSettings();
+  applyAppearance(saved.theme || DEFAULT_THEME, saved.opacity ?? 1);
+
   setAnswer("Ask anything. Enter to send, Shift+Enter for a new line.", "idle");
 
   // Initial button/view state
@@ -621,9 +856,33 @@ const init = async () => {
   spinnerEl.style.display = "none";
   clearAttachment();
   showAnswerView();
+
+  // First-run convenience: if there's no API key yet, drop the user straight
+  // into Settings so they can paste one without hunting for the button.
+  // Note: we deliberately do NOT focus anything on launch. ghostless is a
+  // non-activating overlay — it must never steal focus from the app the user is
+  // working in (e.g. a chat they're typing in). Focus happens only when they
+  // click into ghostless.
+  const needsKey = aiConfig.provider !== "ollama" && !aiConfig.apiKeyConfigured;
+  if (needsKey) {
+    await openSettings();
+  }
 };
 
-window.clueless.onStatus((status) => {
+// Clicking an empty part of the panel (not a button, field, link or the answer
+// text) focuses the prompt, so a single click into ghostless lets you type.
+document.querySelector(".panel")?.addEventListener("mousedown", (event) => {
+  if (document.body.dataset.view !== "answer") return;
+  const t = event.target;
+  if (
+    t instanceof HTMLElement &&
+    !t.closest("button, textarea, input, select, a, .answer, .answer-nav")
+  ) {
+    promptInput.focus();
+  }
+});
+
+window.ghostless.onStatus((status) => {
   setUi(status);
 });
 

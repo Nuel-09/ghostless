@@ -1,7 +1,7 @@
 {
-  "name": "electron-shield-test",
+  "name": "ghostless",
   "version": "1.0.0",
-  "description": "",
+  "description": "Ghostless — a private, always-on-top desktop AI overlay.",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json && node scripts/copy-static.cjs",
